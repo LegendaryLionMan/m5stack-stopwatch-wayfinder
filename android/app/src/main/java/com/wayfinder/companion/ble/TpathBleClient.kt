@@ -49,6 +49,12 @@ class TpathBleClient(
 
         /** The watch asked for something (a reroute, a recentre...). */
         fun onRequest(code: Int, value: Int)
+
+        /**
+         * The STATUS characteristic was read. It is a bare payload, not a
+         * framed message, so it never travels through [onFrame].
+         */
+        fun onStatus(status: TpathCodec.Status) {}
     }
 
     enum class LinkState { IDLE, SCANNING, CONNECTING, CONNECTED, DISCONNECTED, ERROR }
@@ -57,6 +63,16 @@ class TpathBleClient(
         private const val TAG = "TpathBleClient"
         private const val MTU_REQUEST = 517
         private const val SCAN_PERIOD_MS = 10_000L
+
+        /** The ATT header: every write carries three bytes of it. */
+        private const val ATT_OVERHEAD = 3
+
+        /** index (u16) + count (u16) in front of a chunk's object data. */
+        private const val CHUNK_HEADER_SIZE = 4
+
+        /** How many times a refused write is retried before giving up. */
+        private const val MAX_REFUSED_WRITES = 8
+        private const val RETRY_DELAY_MS = 60L
 
         val SERVICE_UUID: UUID = UUID.fromString(Tpath.SERVICE_UUID)
         val CTRL_UUID: UUID = UUID.fromString(Tpath.CHAR_CTRL_UUID)
@@ -78,6 +94,7 @@ class TpathBleClient(
     private var ctrl: BluetoothGattCharacteristic? = null
     private var data: BluetoothGattCharacteristic? = null
     private var event: BluetoothGattCharacteristic? = null
+    private var statusChar: BluetoothGattCharacteristic? = null
 
     private var reader = TpathCodec.FrameReader()
     private val outbox = ArrayDeque<ByteArray>()
@@ -92,6 +109,29 @@ class TpathBleClient(
      * failed or refused write from desynchronising the queue.
      */
     private var inFlight: ByteArray? = null
+
+    /** Consecutive refused or failed writes; reset by a successful one. */
+    private var refusedWrites = 0
+
+    /** True once service discovery has been asked for, so it is asked once. */
+    private var discoveryStarted = false
+
+    /**
+     * The ATT MTU the link negotiated. A chunk frame is 8 + 4 + 500 = 512
+     * bytes, so anything below 515 cannot carry a route or a basemap at all.
+     */
+    @Volatile
+    var attMtu: Int = 23
+        private set
+
+    /** The largest object chunk that fits the negotiated MTU. */
+    val maxChunkPayload: Int
+        get() = minOf(Tpath.MAX_CHUNK_PAYLOAD, attMtu - ATT_OVERHEAD - Tpath.FRAME_HEADER_SIZE - CHUNK_HEADER_SIZE)
+            .coerceAtLeast(16)
+
+    /** True when the negotiated MTU can carry a full-size chunk frame. */
+    val mtuFitsChunks: Boolean
+        get() = attMtu >= ATT_OVERHEAD + Tpath.FRAME_HEADER_SIZE + CHUNK_HEADER_SIZE + Tpath.MAX_CHUNK_PAYLOAD
 
     @Volatile
     var state: LinkState = LinkState.IDLE
@@ -122,7 +162,15 @@ class TpathBleClient(
 
     @SuppressLint("MissingPermission")
     fun startScan() {
-        val scanner = adapter?.bluetoothLeScanner
+        // Reading the scanner needs the Bluetooth permission, so it belongs
+        // inside the guard: outside it, a denied permission threw straight out
+        // of the service and killed the process.
+        val scanner = try {
+            adapter?.bluetoothLeScanner
+        } catch (error: SecurityException) {
+            setState(LinkState.ERROR, "no Bluetooth permission")
+            return
+        }
         if (scanner == null) {
             setState(LinkState.ERROR, "no BLE scanner")
             return
@@ -181,17 +229,17 @@ class TpathBleClient(
                 BluetoothProfile.STATE_CONNECTED -> {
                     Log.i(TAG, "connected")
                     setState(LinkState.CONNECTED)
-                    // Ask for the largest ATT payload the watch can carry.
+                    discoveryStarted = false
+                    // One GATT operation at a time: the stack refuses a second
+                    // call while the first is still open. Ask for the MTU now
+                    // and discover the services from its callback.
                     try {
                         g.requestMtu(MTU_REQUEST)
                     } catch (error: Exception) {
                         Log.w(TAG, "the MTU request failed: ${error.message}")
                     }
-                    try {
-                        g.discoverServices()
-                    } catch (error: Exception) {
-                        Log.w(TAG, "the service discovery failed: ${error.message}")
-                    }
+                    // If the exchange never reports back, do not stall here.
+                    handler.postDelayed({ discoverServicesOnce(g) }, 1_500L)
                 }
 
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -200,6 +248,28 @@ class TpathBleClient(
                     setState(LinkState.DISCONNECTED)
                 }
             }
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun discoverServicesOnce(g: BluetoothGatt) {
+            if (discoveryStarted) {
+                return
+            }
+            discoveryStarted = true
+            try {
+                g.discoverServices()
+            } catch (error: Exception) {
+                Log.w(TAG, "the service discovery failed: ${error.message}")
+            }
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            attMtu = mtu
+            Log.i(TAG, "the ATT MTU is now $mtu (status $status)")
+            if (!mtuFitsChunks) {
+                Log.w(TAG, "an MTU of $mtu cannot carry a 512 byte chunk frame")
+            }
+            discoverServicesOnce(g)
         }
 
         @SuppressLint("MissingPermission")
@@ -216,14 +286,16 @@ class TpathBleClient(
             ctrl = service.getCharacteristic(CTRL_UUID)
             data = service.getCharacteristic(DATA_UUID)
             event = service.getCharacteristic(EVENT_UUID)
-            val statusChar = service.getCharacteristic(STATUS_UUID)
+            statusChar = service.getCharacteristic(STATUS_UUID)
 
             if (ctrl == null || data == null || event == null) {
                 setState(LinkState.ERROR, "the TPATH characteristics are missing")
                 return
             }
 
-            // Subscribe to the watch's notifications.
+            // Subscribe to the watch's notifications. The descriptor write is
+            // itself a GATT operation, so nothing else may be issued until it
+            // reports back — see onDescriptorWrite.
             try {
                 val notifyCharacteristic = event ?: return
                 g.setCharacteristicNotification(notifyCharacteristic, true)
@@ -231,32 +303,55 @@ class TpathBleClient(
                 // they are the only path that works all the way down to the
                 // app's minSdk of 26.
                 val descriptor = notifyCharacteristic.getDescriptor(CCCD_UUID)
-                if (descriptor != null) {
-                    descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    g.writeDescriptor(descriptor)
+                if (descriptor == null) {
+                    readStatusThenSend(g)
+                    return
+                }
+                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                if (!g.writeDescriptor(descriptor)) {
+                    Log.w(TAG, "the descriptor write was refused")
+                    readStatusThenSend(g)
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "could not subscribe to the events: ${error.message}")
+                readStatusThenSend(g)
             }
-
-            // Read the watch's status so the phone knows whether it already
-            // holds a route.
-            statusChar?.let {
-                try {
-                    g.readCharacteristic(it)
-                } catch (error: Exception) {
-                    Log.w(TAG, "could not read the status: ${error.message}")
-                }
-            }
-
-            // The characteristics only exist now. Anything that was queued
-            // before this point — the HELLO, which is sent as soon as the
-            // link is up — can go out now.
-            flush()
         }
 
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            Log.i(TAG, "the ATT MTU is now $mtu")
+        override fun onDescriptorWrite(
+            g: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Log.w(TAG, "the notification descriptor write returned $status")
+            }
+            readStatusThenSend(g)
+        }
+
+        /**
+         * Read STATUS, then let the queued HELLO go out.
+         *
+         * Each step waits for the previous one's callback: issuing the read and
+         * the write together gets the second one refused, and a refused HELLO
+         * used to be dropped, which killed the session silently.
+         */
+        @SuppressLint("MissingPermission")
+        private fun readStatusThenSend(g: BluetoothGatt) {
+            val characteristic = statusChar
+            if (characteristic == null) {
+                flush()
+                return
+            }
+            try {
+                if (!g.readCharacteristic(characteristic)) {
+                    Log.w(TAG, "the status read was refused")
+                    flush()
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "could not read the status: ${error.message}")
+                flush()
+            }
         }
 
         @SuppressLint("MissingPermission")
@@ -265,20 +360,29 @@ class TpathBleClient(
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "the write completed with $status")
-            }
-            // The stack is free again: retire exactly the frame that was
-            // written — not whatever happens to be at the head of the queue —
-            // and put the next one on the wire.
+            val written: ByteArray?
             synchronized(outbox) {
-                val written = inFlight
+                written = inFlight
                 inFlight = null
-                if (written != null) {
-                    outbox.remove(written)
-                }
             }
-            flush()
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                // Retire exactly the frame that was written — not whatever
+                // happens to be at the head of the queue.
+                synchronized(outbox) {
+                    if (written != null) {
+                        outbox.remove(written)
+                    }
+                }
+                refusedWrites = 0
+                flush()
+                return
+            }
+            // The frame never reached the watch. Leave it at the head of the
+            // queue: dropping it silently corrupts whatever object the watch
+            // is reassembling, and the phone would carry on as if it had been
+            // delivered.
+            Log.w(TAG, "the write completed with $status; keeping the frame")
+            retryAfterRefusal()
         }
 
         @SuppressLint("MissingPermission")
@@ -322,18 +426,30 @@ class TpathBleClient(
             value: ByteArray,
             status: Int,
         ) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "the status read returned $status")
-                return
-            }
-            if (characteristic.uuid == STATUS_UUID) {
-                TpathCodec.decodeStatus(value)?.let { status ->
-                    Log.i(TAG, "the watch status: state=${status.state} route=${status.hasRoute} map=${status.hasBasemap}")
-                    listener.onFrame(
-                        TpathCodec.Frame(Tpath.MSG_STATE, 0, 0, value),
+            if (status == BluetoothGatt.GATT_SUCCESS &&
+                characteristic.uuid == STATUS_UUID
+            ) {
+                // STATUS is a bare 16-byte payload, not a framed message. It
+                // used to be handed on as an MSG_STATE frame, which made the
+                // STATE parser read has_route/has_basemap/route_id as
+                // reason/battery/rssi/uptime.
+                val decoded = TpathCodec.decodeStatus(value)
+                if (decoded == null) {
+                    Log.w(TAG, "the status payload was ${value.size} bytes, not 16")
+                } else {
+                    Log.i(
+                        TAG,
+                        "the watch status: state=${decoded.state} route=${decoded.hasRoute} " +
+                            "map=${decoded.hasBasemap} routeId=${decoded.routeId}",
                     )
+                    listener.onStatus(decoded)
                 }
+            } else if (status != BluetoothGatt.GATT_SUCCESS) {
+                Log.w(TAG, "the status read returned $status")
             }
+            // The read is the last link in the start-up chain: anything queued
+            // while the link was coming up (the HELLO) goes out now.
+            flush()
         }
 
         override fun onReadRemoteRssi(g: BluetoothGatt, rssiValue: Int, status: Int) {
@@ -374,6 +490,7 @@ class TpathBleClient(
     private fun flush() {
         val g = gatt ?: return
         val wire: ByteArray
+        val characteristic: BluetoothGattCharacteristic
         synchronized(outbox) {
             // One write at a time: the GATT stack refuses a second write
             // while the first one is still open.
@@ -381,11 +498,12 @@ class TpathBleClient(
                 return
             }
             wire = outbox.peekFirst() ?: return
-        }
-        // The session-level commands go on CTRL so they are never stuck
-        // behind a basemap transfer on DATA.
-        val characteristic = characteristicFor(wire) ?: return
-        synchronized(outbox) {
+            // The session-level commands go on CTRL so they are never stuck
+            // behind a basemap transfer on DATA.
+            characteristic = characteristicFor(wire) ?: return
+            // Claim the frame in the same critical section that looked at the
+            // queue. Peeking and marking in two separate blocks let two
+            // threads both decide to write the same frame.
             inFlight = wire
         }
         val status = try {
@@ -399,18 +517,30 @@ class TpathBleClient(
             BluetoothGatt.GATT_FAILURE
         }
         if (status != BluetoothGatt.GATT_SUCCESS) {
-            Log.w(TAG, "the write returned $status")
             // The stack refused the frame, so no callback will arrive for it.
-            // Drop it and try the next one: one refused frame must not stall
-            // the queue.
+            // The frame stays at the head of the queue and is retried: a
+            // dropped chunk is a hole in the object the watch is rebuilding,
+            // and it would only surface much later as a CRC failure.
             synchronized(outbox) {
                 if (inFlight === wire) {
                     inFlight = null
                 }
-                outbox.remove(wire)
             }
-            handler.post { flush() }
+            retryAfterRefusal()
         }
+    }
+
+    /** Back off and try the same frame again, or give up loudly. */
+    private fun retryAfterRefusal() {
+        refusedWrites++
+        if (refusedWrites > MAX_REFUSED_WRITES) {
+            setState(
+                LinkState.ERROR,
+                "the watch keeps refusing writes (ATT MTU $attMtu)",
+            )
+            return
+        }
+        handler.postDelayed({ flush() }, RETRY_DELAY_MS)
     }
 
     /** CTRL carries the small session commands, DATA the bulk stream. */
@@ -429,6 +559,9 @@ class TpathBleClient(
     }
 
     fun close() {
+        // Stop looking for the watch: leaving the scan and its rescan timer
+        // running meant a stopped session could still connect to it.
+        stopScan()
         try {
             gatt?.close()
         } catch (error: Exception) {
@@ -438,6 +571,9 @@ class TpathBleClient(
         ctrl = null
         data = null
         event = null
+        statusChar = null
+        discoveryStarted = false
+        refusedWrites = 0
         synchronized(outbox) {
             outbox.clear()
             inFlight = null

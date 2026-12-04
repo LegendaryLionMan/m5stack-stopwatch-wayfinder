@@ -88,7 +88,15 @@ class NavService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // A system restart delivers a null intent. The session state lives
+        // only in the extras, so there is nothing to resume: without this the
+        // `when` matched nothing, startForeground() was never called, and
+        // Android killed the process for not going to the foreground in time.
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP -> {
                 stopEverything()
                 stopSelf()
@@ -107,8 +115,15 @@ class NavService : Service() {
                 )
                 startNavigation(apiKey, origin, destination)
             }
+
+            else -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
-        return START_STICKY
+        // The session cannot be rebuilt from a null intent, so asking the
+        // system to restart it would only produce the case handled above.
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -270,20 +285,36 @@ class NavService : Service() {
     private fun planAndSend(apiKey: String, origin: LatLon, destination: LatLon) {
         try {
             val provider = offline
-            val newRoute = if (provider != null) {
+            val planned = if (provider != null) {
                 provider.route
             } else {
                 GoogleRoutesClient(apiKey).fetchRoute(origin, destination)
+            }
+
+            // Fetch the basemap before announcing the route. The watch only
+            // draws the polyline itself when ROUTE_META says so, and the flags
+            // travel in that frame: telling it after the fact left the panel
+            // empty whenever the map could not be fetched.
+            val basemap = try {
+                if (provider != null) {
+                    provider.basemap()
+                } else {
+                    GoogleStaticMapsClient(apiKey).fetchBasemap(planned)
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "the basemap request failed: ${error.message}")
+                null
+            }
+
+            val newRoute = if (basemap == null) {
+                planned.copy(geometryOnly = true, noBasemap = true)
+            } else {
+                planned
             }
             route = newRoute
             sendRoute(newRoute)
             report("Route ready: ${newRoute.distanceM} m, ${newRoute.steps.size} steps")
 
-            val basemap = if (provider != null) {
-                provider.basemap()
-            } else {
-                GoogleStaticMapsClient(apiKey).fetchBasemap(newRoute)
-            }
             if (basemap != null) {
                 sendBasemap(basemap)
                 report("Basemap sent (${basemap.jpeg.size} bytes)")
@@ -305,6 +336,15 @@ class NavService : Service() {
 
     private fun sendRoute(route: Route) {
         val client = ble ?: return
+        // A chunk frame is 8 + 4 + 500 bytes, so the link needs an ATT MTU of
+        // 515 to carry a route at all. Say so plainly instead of queueing
+        // frames the stack will refuse.
+        if (!client.mtuFitsChunks) {
+            report(
+                "The link's ATT MTU is ${client.attMtu}; TPATH needs 515 to carry a route",
+            )
+            return
+        }
         var flags = Tpath.ROUTE_FLAG_HAS_STEPS
         if (route.geometryOnly) flags = flags or Tpath.ROUTE_FLAG_GEOMETRY_ONLY
         if (route.noBasemap) flags = flags or Tpath.ROUTE_FLAG_NO_BASEMAP
