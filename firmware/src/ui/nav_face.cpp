@@ -9,7 +9,9 @@
 #include <lvgl.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "raster.h"
@@ -21,41 +23,213 @@ namespace {
 constexpr uint16_t kRouteBlue = raster::rgb565(0x2E, 0x9B, 0xFF);
 constexpr uint16_t kRouteGlow = raster::rgb565(0x0A, 0x3A, 0x6E);
 constexpr uint16_t kBackground = raster::rgb565(0x10, 0x12, 0x18);
-constexpr uint16_t kHudBg = raster::rgb565(0x14, 0x16, 0x1E);
-constexpr uint16_t kHudEdge = raster::rgb565(0x2C, 0x31, 0x3F);
 constexpr uint16_t kText = 0xFFFF;
 constexpr uint16_t kTextDim = raster::rgb565(0x9A, 0xA4, 0xB8);
 constexpr uint16_t kWarn = raster::rgb565(0xFF, 0x6B, 0x35);
 
-constexpr int kHudTopHeight = 96;
-constexpr int kHudBottomHeight = 88;
+// --- the round panel --------------------------------------------------------
+//
+// The panel is a circle, so anything drawn near an edge has to fit inside it.
+// The old layout put full-width bars at y=0 and y=panel_h-height: on a 468 px
+// panel the manoeuvre glyph at x=12 and the distance at x=60 were entirely
+// outside the visible disc. Every HUD element is now centred and its width is
+// derived from the chord of the circle at its own height.
 
-/// The manoeuvre glyphs are drawn as small ASCII art in a monospace font.
-const char * maneuver_symbol(uint8_t maneuver)
+/// Distance from the top of the circle to the top of the upper pill, and from
+/// the bottom of the circle to the bottom of the lower one.
+constexpr int kPillInset = 38;
+constexpr int kTopPillHeight = 92;
+constexpr int kBottomPillHeight = 66;
+/// Never wider than this, however roomy the panel is.
+constexpr int kPillMaxWidth = 300;
+/// Clearance kept between a pill's corners and the edge of the disc.
+constexpr int kPillMargin = 8;
+constexpr int kPillPadding = 14;
+
+/// The manoeuvre badge: a blue disc with a white arrow.
+constexpr int kIconSize = 56;
+
+// --- ARGB8888 drawing for the small transparent bitmaps ---------------------
+
+constexpr uint32_t argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b)
 {
+    return (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(r) << 16) |
+           (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+}
+
+void put_argb(uint32_t * px, int size, int x, int y, uint32_t colour)
+{
+    if (x < 0 || y < 0 || x >= size || y >= size) {
+        return;
+    }
+    px[static_cast<size_t>(y) * size + x] = colour;
+}
+
+void disc_argb(uint32_t * px, int size, int cx, int cy, int r, uint32_t colour)
+{
+    for (int y = cy - r; y <= cy + r; ++y) {
+        for (int x = cx - r; x <= cx + r; ++x) {
+            const int dx = x - cx;
+            const int dy = y - cy;
+            if (dx * dx + dy * dy <= r * r) {
+                put_argb(px, size, x, y, colour);
+            }
+        }
+    }
+}
+
+void ring_argb(uint32_t * px, int size, int cx, int cy, int r, int thickness,
+               uint32_t colour)
+{
+    const int inner = r - thickness;
+    for (int y = cy - r; y <= cy + r; ++y) {
+        for (int x = cx - r; x <= cx + r; ++x) {
+            const int dx = x - cx;
+            const int dy = y - cy;
+            const int d2 = dx * dx + dy * dy;
+            if (d2 <= r * r && d2 >= inner * inner) {
+                put_argb(px, size, x, y, colour);
+            }
+        }
+    }
+}
+
+/// A round-capped line: the same look as raster::thick_line, drawn straight
+/// into an ARGB buffer so the icon can be transparent around it.
+void line_argb(uint32_t * px, int size, int x0, int y0, int x1, int y1,
+               int thickness, uint32_t colour)
+{
+    const int dx = x1 - x0;
+    const int dy = y1 - y0;
+    const int steps = std::max(std::abs(dx), std::abs(dy));
+    const int radius = thickness / 2;
+    if (steps == 0) {
+        disc_argb(px, size, x0, y0, radius, colour);
+        return;
+    }
+    for (int i = 0; i <= steps; ++i) {
+        const int x = x0 + dx * i / steps;
+        const int y = y0 + dy * i / steps;
+        disc_argb(px, size, x, y, radius, colour);
+    }
+}
+
+/// The two barbs of an arrow head at (x, y), pointing along `dir_deg`.
+/// Screen angles: 0 is +x, 90 is +y (downwards).
+void arrow_head_argb(uint32_t * px, int size, int x, int y, double dir_deg,
+                     int length, int thickness, uint32_t colour)
+{
+    for (const double spread : {-38.0, 38.0}) {
+        const double a = (dir_deg + spread) * 3.14159265358979 / 180.0;
+        const int ex = x - static_cast<int>(std::lround(std::cos(a) * length));
+        const int ey = y - static_cast<int>(std::lround(std::sin(a) * length));
+        line_argb(px, size, x, y, ex, ey, thickness, colour);
+    }
+}
+
+struct Point {
+    int x;
+    int y;
+};
+
+/// Stroke a polyline and put an arrow head on its last segment.
+void arrow_path_argb(uint32_t * px, int size, const Point * pts, int count,
+                     int thickness, uint32_t colour)
+{
+    for (int i = 1; i < count; ++i) {
+        line_argb(px, size, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y,
+                  thickness, colour);
+    }
+    if (count < 2) {
+        return;
+    }
+    const Point & tip = pts[count - 1];
+    const Point & prev = pts[count - 2];
+    const double dir =
+        std::atan2(static_cast<double>(tip.y - prev.y),
+                   static_cast<double>(tip.x - prev.x)) *
+        180.0 / 3.14159265358979;
+    arrow_head_argb(px, size, tip.x, tip.y, dir, 11, thickness, colour);
+}
+
+/// Draw the manoeuvre glyph for `maneuver` into a kIconSize square.
+///
+/// The glyphs used to be ASCII art in a text font — "<", ">", "^" — which
+/// read as debug output rather than as a navigation cue.
+void draw_maneuver(uint32_t * px, int size, uint8_t maneuver)
+{
+    const uint32_t white = argb(255, 255, 255, 255);
+    const int c = size / 2;
+    const int t = 7;  // stroke thickness
+
+    // The badge.
+    disc_argb(px, size, c, c, c - 1, argb(255, 0x1E, 0x6F, 0xD0));
+    ring_argb(px, size, c, c, c - 1, 2, argb(255, 0x5C, 0xB4, 0xFF));
+
+    const Point straight[] = {{c, c + 18}, {c, c - 16}};
+    const Point left[] = {{c + 10, c + 18}, {c + 10, c - 2}, {c - 14, c - 2}};
+    const Point right[] = {{c - 10, c + 18}, {c - 10, c - 2}, {c + 14, c - 2}};
+    const Point slight_left[] = {{c + 10, c + 18}, {c + 10, c + 2}, {c - 12, c - 14}};
+    const Point slight_right[] = {{c - 10, c + 18}, {c - 10, c + 2}, {c + 12, c - 14}};
+    const Point sharp_left[] = {{c + 12, c + 18}, {c + 12, c + 6}, {c - 2, c + 6}, {c - 10, c - 16}};
+    const Point sharp_right[] = {{c - 12, c + 18}, {c - 12, c + 6}, {c + 2, c + 6}, {c + 10, c - 16}};
+    const Point uturn[] = {{c - 10, c + 18}, {c - 10, c - 8}, {c + 10, c - 8}, {c + 10, c + 12}};
+    const Point merge[] = {{c - 14, c + 18}, {c, c}, {c, c - 16}};
+    const Point ramp[] = {{c - 10, c + 18}, {c - 10, c + 4}, {c + 14, c - 14}};
+
     switch (maneuver) {
-    case TPATH_MAN_DEPART: return "^";
-    case TPATH_MAN_ARRIVE: return "*";
-    case TPATH_MAN_TURN_LEFT: return "<";
-    case TPATH_MAN_TURN_RIGHT: return ">";
-    case TPATH_MAN_SLIGHT_LEFT: return "<";
-    case TPATH_MAN_SLIGHT_RIGHT: return ">";
-    case TPATH_MAN_SHARP_LEFT: return "<<";
-    case TPATH_MAN_SHARP_RIGHT: return ">>";
-    case TPATH_MAN_UTURN: return "X";
+    case TPATH_MAN_ARRIVE:
+        ring_argb(px, size, c, c, 16, 4, white);
+        disc_argb(px, size, c, c, 7, white);
+        return;
     case TPATH_MAN_ROUNDABOUT_ENTER:
-    case TPATH_MAN_ROUNDABOUT_EXIT: return "O";
-    case TPATH_MAN_MERGE: return "Y";
-    case TPATH_MAN_FORK_LEFT: return "<";
-    case TPATH_MAN_FORK_RIGHT: return ">";
-    case TPATH_MAN_ON_RAMP: return "/";
-    case TPATH_MAN_OFF_RAMP: return "\\";
-    case TPATH_MAN_FERRY: return "=";
-    case TPATH_MAN_KEEP_LEFT: return "<";
-    case TPATH_MAN_KEEP_RIGHT: return ">";
-    case TPATH_MAN_STRAIGHT:
-    case TPATH_MAN_CONTINUE: return "^";
-    default: return "^";
+    case TPATH_MAN_ROUNDABOUT_EXIT: {
+        ring_argb(px, size, c, c - 2, 12, 4, white);
+        line_argb(px, size, c, c + 18, c, c + 10, t, white);
+        arrow_head_argb(px, size, c + 14, c - 2, 0.0, 10, 4, white);
+        return;
+    }
+    case TPATH_MAN_FERRY: {
+        line_argb(px, size, c - 14, c - 6, c + 14, c - 6, t, white);
+        line_argb(px, size, c - 14, c + 6, c + 14, c + 6, t, white);
+        return;
+    }
+    case TPATH_MAN_UTURN:
+        arrow_path_argb(px, size, uturn, 4, t, white);
+        return;
+    case TPATH_MAN_TURN_LEFT:
+    case TPATH_MAN_FORK_LEFT:
+    case TPATH_MAN_KEEP_LEFT:
+        arrow_path_argb(px, size, left, 3, t, white);
+        return;
+    case TPATH_MAN_TURN_RIGHT:
+    case TPATH_MAN_FORK_RIGHT:
+    case TPATH_MAN_KEEP_RIGHT:
+        arrow_path_argb(px, size, right, 3, t, white);
+        return;
+    case TPATH_MAN_SLIGHT_LEFT:
+        arrow_path_argb(px, size, slight_left, 3, t, white);
+        return;
+    case TPATH_MAN_SLIGHT_RIGHT:
+        arrow_path_argb(px, size, slight_right, 3, t, white);
+        return;
+    case TPATH_MAN_SHARP_LEFT:
+        arrow_path_argb(px, size, sharp_left, 4, t, white);
+        return;
+    case TPATH_MAN_SHARP_RIGHT:
+        arrow_path_argb(px, size, sharp_right, 4, t, white);
+        return;
+    case TPATH_MAN_MERGE:
+        arrow_path_argb(px, size, merge, 3, t, white);
+        line_argb(px, size, c + 14, c + 18, c, c, t, white);
+        return;
+    case TPATH_MAN_ON_RAMP:
+    case TPATH_MAN_OFF_RAMP:
+        arrow_path_argb(px, size, ramp, 3, t, white);
+        return;
+    default:
+        arrow_path_argb(px, size, straight, 2, t, white);
+        return;
     }
 }
 
@@ -73,6 +247,24 @@ void describe_image(lv_image_dsc_t * dsc, uint16_t * pixels, int w, int h)
     dsc->header.h = static_cast<uint32_t>(h);
     dsc->header.stride = static_cast<uint32_t>(w) * 2u;
     dsc->data_size = static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 2u;
+    dsc->data = reinterpret_cast<const uint8_t *>(pixels);
+    dsc->reserved = nullptr;
+    dsc->reserved_2 = nullptr;
+}
+
+/// The same for an ARGB8888 buffer, which is what the marker and the
+/// manoeuvre badge use: they sit on top of the map, so they need real
+/// transparency rather than a black square around them.
+void describe_image_argb(lv_image_dsc_t * dsc, const uint32_t * pixels, int w,
+                         int h)
+{
+    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc->header.cf = LV_COLOR_FORMAT_ARGB8888;
+    dsc->header.flags = 0;
+    dsc->header.w = static_cast<uint32_t>(w);
+    dsc->header.h = static_cast<uint32_t>(h);
+    dsc->header.stride = static_cast<uint32_t>(w) * 4u;
+    dsc->data_size = static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 4u;
     dsc->data = reinterpret_cast<const uint8_t *>(pixels);
     dsc->reserved = nullptr;
     dsc->reserved_2 = nullptr;
@@ -120,6 +312,20 @@ const char * maneuver_name(uint8_t maneuver)
     case TPATH_MAN_CONTINUE: return "CONTINUE";
     default: return "TURN";
     }
+}
+
+/// A translucent rounded pill: the HUD's backing, sized to the circle.
+void style_pill(lv_obj_t * obj, int height)
+{
+    lv_obj_set_style_bg_color(obj, lv_color_hex(0x14161E), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(obj, static_cast<lv_opa_t>(205), LV_PART_MAIN);
+    lv_obj_set_style_border_color(obj, lv_color_hex(0x2C313F), LV_PART_MAIN);
+    lv_obj_set_style_border_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(obj, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(obj, height / 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(obj, 0, LV_PART_MAIN);
+    lv_obj_set_scrollable(obj, false);
+    lv_obj_set_floating(obj, true);
 }
 
 }  // namespace
@@ -173,6 +379,20 @@ NavFace::~NavFace()
     destroy();
 }
 
+int NavFace::pill_width(int top, int height) const
+{
+    const int cy = panel_h_ / 2;
+    // The corner farthest from the centre is the one that leaves the disc.
+    const int far = std::max(std::abs(top - cy), std::abs(top + height - cy));
+    if (far >= panel_r_) {
+        return 0;
+    }
+    const int half = static_cast<int>(std::sqrt(
+        static_cast<double>(panel_r_) * panel_r_ - static_cast<double>(far) * far));
+    const int width = 2 * half - 2 * kPillMargin;
+    return std::min(kPillMaxWidth, width);
+}
+
 bool NavFace::create(lv_obj_t * parent)
 {
     if (root_ != nullptr) {
@@ -186,6 +406,9 @@ bool NavFace::create(lv_obj_t * parent)
         Serial.println("[nav] the display size is unknown");
         return false;
     }
+    const int cx = panel_w_ / 2;
+    const int cy = panel_h_ / 2;
+    panel_r_ = std::min(panel_w_, panel_h_) / 2 - 1;
 
     root_ = lv_obj_create(parent);
     lv_obj_set_size(root_, panel_w_, panel_h_);
@@ -207,59 +430,55 @@ bool NavFace::create(lv_obj_t * parent)
     lv_obj_set_pos(marker_, 0, 0);
     lv_obj_set_hidden(marker_, true);
 
-    // The HUD.
+    // The upper pill: the next manoeuvre and the distance to it.
+    const int top_y = cy - panel_r_ + kPillInset;
+    const int top_w = pill_width(top_y, kTopPillHeight);
     hud_top_ = lv_obj_create(root_);
-    lv_obj_set_size(hud_top_, panel_w_, kHudTopHeight);
-    lv_obj_set_pos(hud_top_, 0, 0);
-    lv_obj_set_style_bg_color(hud_top_, lv_color_hex(0x14161E), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(hud_top_, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(hud_top_, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(hud_top_, 0, LV_PART_MAIN);
-    lv_obj_set_scrollable(hud_top_, false);
-    lv_obj_set_floating(hud_top_, true);
+    style_pill(hud_top_, kTopPillHeight);
+    lv_obj_set_size(hud_top_, top_w, kTopPillHeight);
+    lv_obj_set_pos(hud_top_, cx - top_w / 2, top_y);
 
-    icon_ = lv_label_create(hud_top_);
-    lv_obj_set_pos(icon_, 12, 22);
-    lv_obj_set_style_text_color(icon_, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(icon_, &lv_font_montserrat_28, LV_PART_MAIN);
+    icon_ = lv_image_create(hud_top_);
+    lv_obj_set_pos(icon_, kPillPadding, 6);
 
+    const int distance_x = kPillPadding + kIconSize + 10;
     distance_ = lv_label_create(hud_top_);
-    lv_obj_set_pos(distance_, 60, 12);
+    lv_obj_set_pos(distance_, distance_x, 18);
+    lv_obj_set_width(distance_, top_w - distance_x - kPillPadding);
+    lv_label_set_long_mode(distance_, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_color(distance_, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_font(distance_, &lv_font_montserrat_28, LV_PART_MAIN);
 
     instruction_ = lv_label_create(hud_top_);
-    lv_obj_set_pos(instruction_, 60, 50);
-    lv_obj_set_width(instruction_, panel_w_ - 72);
+    lv_obj_set_pos(instruction_, kPillPadding, kTopPillHeight - 28);
+    lv_obj_set_width(instruction_, top_w - 2 * kPillPadding);
     lv_label_set_long_mode(instruction_, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_style_text_color(instruction_, lv_color_hex(0x9AA4B8),
+    lv_obj_set_style_text_align(instruction_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_color(instruction_, lv_color_hex(0xC3CBD9),
                                  LV_PART_MAIN);
     lv_obj_set_style_text_font(instruction_, &lv_font_montserrat_14, LV_PART_MAIN);
 
+    // The lower pill: what is left, and the link state.
+    const int bottom_y = cy + panel_r_ - kPillInset - kBottomPillHeight;
+    const int bottom_w = pill_width(bottom_y, kBottomPillHeight);
     hud_bottom_ = lv_obj_create(root_);
-    lv_obj_set_size(hud_bottom_, panel_w_, kHudBottomHeight);
-    lv_obj_set_pos(hud_bottom_, 0, panel_h_ - kHudBottomHeight);
-    lv_obj_set_style_bg_color(hud_bottom_, lv_color_hex(0x14161E), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(hud_bottom_, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(hud_bottom_, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(hud_bottom_, 0, LV_PART_MAIN);
-    lv_obj_set_scrollable(hud_bottom_, false);
-    lv_obj_set_floating(hud_bottom_, true);
+    style_pill(hud_bottom_, kBottomPillHeight);
+    lv_obj_set_size(hud_bottom_, bottom_w, kBottomPillHeight);
+    lv_obj_set_pos(hud_bottom_, cx - bottom_w / 2, bottom_y);
 
-    remaining_ = lv_label_create(hud_bottom_);
-    lv_obj_set_pos(remaining_, 14, 8);
-    lv_obj_set_style_text_color(remaining_, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(remaining_, &lv_font_montserrat_28, LV_PART_MAIN);
-
-    eta_ = lv_label_create(hud_bottom_);
-    lv_obj_set_pos(eta_, panel_w_ - 150, 12);
-    lv_obj_set_style_text_color(eta_, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(eta_, &lv_font_montserrat_20, LV_PART_MAIN);
+    summary_ = lv_label_create(hud_bottom_);
+    lv_obj_set_pos(summary_, kPillPadding, 8);
+    lv_obj_set_width(summary_, bottom_w - 2 * kPillPadding);
+    lv_label_set_long_mode(summary_, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_align(summary_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_color(summary_, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(summary_, &lv_font_montserrat_20, LV_PART_MAIN);
 
     status_ = lv_label_create(hud_bottom_);
-    lv_obj_set_pos(status_, 14, 48);
-    lv_obj_set_width(status_, panel_w_ - 28);
+    lv_obj_set_pos(status_, kPillPadding, 36);
+    lv_obj_set_width(status_, bottom_w - 2 * kPillPadding);
     lv_label_set_long_mode(status_, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_color(status_, lv_color_hex(0x9AA4B8), LV_PART_MAIN);
     lv_obj_set_style_text_font(status_, &lv_font_montserrat_14, LV_PART_MAIN);
 
@@ -268,7 +487,8 @@ bool NavFace::create(lv_obj_t * parent)
     lv_obj_move_foreground(marker_);
 
     lv_obj_set_hidden(root_, true);
-    Serial.printf("[nav] face created on a %dx%d panel\n", panel_w_, panel_h_);
+    Serial.printf("[nav] face created on a %dx%d panel (usable radius %d)\n",
+                  panel_w_, panel_h_, panel_r_);
     return true;
 }
 
@@ -285,12 +505,15 @@ void NavFace::destroy()
     icon_ = nullptr;
     distance_ = nullptr;
     instruction_ = nullptr;
-    remaining_ = nullptr;
-    eta_ = nullptr;
+    summary_ = nullptr;
     status_ = nullptr;
     if (marker_bitmap_ != nullptr) {
         delete[] marker_bitmap_;
         marker_bitmap_ = nullptr;
+    }
+    if (icon_bitmap_ != nullptr) {
+        delete[] icon_bitmap_;
+        icon_bitmap_ = nullptr;
     }
     base_.reset();
     composite_.reset();
@@ -303,6 +526,7 @@ void NavFace::destroy()
     off_route_shown_ = false;
     map_offset_x_ = 0;
     map_offset_y_ = 0;
+    icon_maneuver_ = -1;
 }
 
 void NavFace::set_visible(bool visible)
@@ -474,8 +698,8 @@ void NavFace::draw_marker_bitmap()
     if (marker_bitmap_ != nullptr) {
         delete[] marker_bitmap_;
     }
-    marker_bitmap_ = new uint16_t[static_cast<size_t>(kMarkerSize) *
-                                   static_cast<size_t>(kMarkerSize)];
+    marker_bitmap_ = new uint32_t[static_cast<size_t>(kMarkerSize) *
+                                  static_cast<size_t>(kMarkerSize)];
     if (marker_bitmap_ == nullptr) {
         return;
     }
@@ -485,21 +709,45 @@ void NavFace::draw_marker_bitmap()
             const int dx = x - c;
             const int dy = y - c;
             const int d2 = dx * dx + dy * dy;
-            uint16_t colour = 0;
-            if (d2 <= 3 * 3) {
-                colour = kRouteBlue;
-            } else if (d2 <= 8 * 8) {
-                colour = 0xFFFF;
+            uint32_t colour = 0;  // fully transparent
+            if (d2 <= 4 * 4) {
+                colour = argb(255, 0x2E, 0x9B, 0xFF);
             } else if (d2 <= 9 * 9) {
-                colour = kRouteBlue;
+                colour = argb(255, 255, 255, 255);
+            } else if (d2 <= 11 * 11) {
+                // A dark rim keeps the dot readable over a bright map.
+                colour = argb(200, 0x0A, 0x1A, 0x2E);
             }
             marker_bitmap_[static_cast<size_t>(y) * kMarkerSize + x] = colour;
         }
     }
     static lv_image_dsc_t marker_dsc;
-    describe_image(&marker_dsc, marker_bitmap_, kMarkerSize, kMarkerSize);
+    describe_image_argb(&marker_dsc, marker_bitmap_, kMarkerSize, kMarkerSize);
     if (marker_ != nullptr) {
         lv_image_set_src(marker_, &marker_dsc);
+    }
+}
+
+void NavFace::set_maneuver_icon(uint8_t maneuver)
+{
+    if (icon_maneuver_ == static_cast<int>(maneuver)) {
+        return;
+    }
+    icon_maneuver_ = static_cast<int>(maneuver);
+    if (icon_bitmap_ == nullptr) {
+        icon_bitmap_ = new uint32_t[static_cast<size_t>(kIconSize) *
+                                    static_cast<size_t>(kIconSize)];
+        if (icon_bitmap_ == nullptr) {
+            return;
+        }
+    }
+    std::memset(icon_bitmap_, 0,
+                static_cast<size_t>(kIconSize) * kIconSize * sizeof(uint32_t));
+    draw_maneuver(icon_bitmap_, kIconSize, maneuver);
+    static lv_image_dsc_t icon_dsc;
+    describe_image_argb(&icon_dsc, icon_bitmap_, kIconSize, kIconSize);
+    if (icon_ != nullptr) {
+        lv_image_set_src(icon_, &icon_dsc);
     }
 }
 
@@ -531,9 +779,11 @@ void NavFace::update_marker_position()
     int sx = 0;
     int sy = 0;
     if (view_mode_ == TPATH_VIEW_FOLLOW) {
-        // Keep the marker at the focus point and move the map under it.
+        // Keep the marker at the centre of the panel and move the map under
+        // it. The HUD pills sit above and below, so the centre is the one
+        // place that is always clear.
         const int focus_x = panel_w_ / 2;
-        const int focus_y = (kHudTopHeight + (panel_h_ - kHudBottomHeight)) / 2;
+        const int focus_y = panel_h_ / 2;
         int offset_x = focus_x - mx;
         int offset_y = focus_y - my;
         // Never scroll the map out of sight: the basemap always covers the
@@ -597,7 +847,7 @@ void NavFace::update_hud(const nav::Model & model)
     // the label even when the string is unchanged, so only write on a change.
     const nav::StepInfo * step = model.next_step();
     if (step != nullptr) {
-        set_text_if_changed(icon_, maneuver_symbol(step->maneuver));
+        set_maneuver_icon(step->maneuver);
         const double d = model.distance_to_next_step_m();
         set_text_if_changed(distance_,
                             geo::format_distance_m(d < 0 ? 0 : d).c_str());
@@ -605,21 +855,22 @@ void NavFace::update_hud(const nav::Model & model)
                                             ? maneuver_name(step->maneuver)
                                             : step->text.c_str());
     } else {
-        set_text_if_changed(icon_, "-");
+        set_maneuver_icon(TPATH_MAN_STRAIGHT);
         set_text_if_changed(distance_, "--");
         set_text_if_changed(instruction_, "waiting for a route");
     }
-    set_text_if_changed(remaining_,
-                        geo::format_distance_m(model.remaining_m()).c_str());
-    set_text_if_changed(eta_, geo::format_duration_s(model.eta_s()).c_str());
 
-    char line[96];
-    std::snprintf(line, sizeof(line), "%s   %s",
-                  nav::state_name(model.state()),
-                  step ? maneuver_name(step->maneuver) : "-");
-    set_text_if_changed(status_, line);
+    char line[64];
+    std::snprintf(line, sizeof(line), "%s  ·  %s",
+                  geo::format_distance_m(model.remaining_m()).c_str(),
+                  geo::format_duration_s(model.eta_s()).c_str());
+    set_text_if_changed(summary_, line);
 
+    // The manoeuvre name is already on screen as an arrow, so the status line
+    // carries the state, and the off-route warning takes it over when it fires.
     const bool off_route = model.off_route(60.0);
+    set_text_if_changed(status_,
+                        off_route ? "OFF ROUTE" : nav::state_name(model.state()));
     if (off_route != off_route_shown_) {
         lv_obj_set_style_text_color(
             status_, lv_color_hex(off_route ? 0xFF6B35 : 0x9AA4B8),

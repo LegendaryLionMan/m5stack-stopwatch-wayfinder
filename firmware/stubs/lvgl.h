@@ -29,7 +29,19 @@ typedef enum {
     LV_LABEL_LONG_MODE_WRAP = 0,
     LV_LABEL_LONG_MODE_DOTS = 1,
 } lv_label_long_mode_t;
-typedef enum { LV_COLOR_FORMAT_RGB565 = 0x12 } lv_color_format_t;
+typedef enum {
+    LV_COLOR_FORMAT_ARGB8888 = 0x10,
+    LV_COLOR_FORMAT_RGB565 = 0x12,
+} lv_color_format_t;
+typedef enum {
+    LV_TEXT_ALIGN_AUTO = 0,
+    LV_TEXT_ALIGN_LEFT = 1,
+    LV_TEXT_ALIGN_CENTER = 2,
+    LV_TEXT_ALIGN_RIGHT = 3,
+} lv_text_align_t;
+
+/// LVGL 9: a radius of this value makes the object fully round.
+#define LV_RADIUS_CIRCLE 0x7FFF
 
 /// LVGL 9.6: the magic number identifies a version 9 image header.
 #define LV_IMAGE_HEADER_MAGIC 0x19
@@ -81,6 +93,10 @@ inline void lv_obj_set_style_border_width(lv_obj_t *, int32_t, lv_part_t) {}
 inline void lv_obj_set_style_pad_all(lv_obj_t *, int32_t, lv_part_t) {}
 inline void lv_obj_set_style_text_color(lv_obj_t *, lv_color_t, lv_part_t) {}
 inline void lv_obj_set_style_text_font(lv_obj_t *, const lv_font_t *, lv_part_t) {}
+inline void lv_obj_set_style_text_align(lv_obj_t *, lv_text_align_t, lv_part_t) {}
+inline void lv_obj_set_style_radius(lv_obj_t *, int32_t, lv_part_t) {}
+inline void lv_obj_set_style_border_color(lv_obj_t *, lv_color_t, lv_part_t) {}
+inline void lv_obj_set_style_border_opa(lv_obj_t *, lv_opa_t, lv_part_t) {}
 // LVGL 9.6 replaced the generic flag setters with one per flag.
 inline void lv_obj_set_hidden(lv_obj_t *, bool) {}
 inline void lv_obj_set_scrollable(lv_obj_t *, bool) {}

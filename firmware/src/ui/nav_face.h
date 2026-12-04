@@ -95,19 +95,22 @@ private:
     void rebuild_map();
     void layout_map();
     void draw_marker_bitmap();
+    void set_maneuver_icon(uint8_t maneuver);
     void update_marker_position();
     void hide_marker();
+    /// The widest centred pill that fits inside the round panel when its top
+    /// edge is at `top`. Zero when the band is outside the disc entirely.
+    int pill_width(int top, int height) const;
 
     lv_obj_t * root_ = nullptr;
     lv_obj_t * map_ = nullptr;     // lv_image holding the composite buffer
     lv_obj_t * marker_ = nullptr;  // lv_image holding the marker dot
     lv_obj_t * hud_top_ = nullptr;
     lv_obj_t * hud_bottom_ = nullptr;
-    lv_obj_t * icon_ = nullptr;
+    lv_obj_t * icon_ = nullptr;    // lv_image holding the manoeuvre arrow
     lv_obj_t * distance_ = nullptr;
     lv_obj_t * instruction_ = nullptr;
-    lv_obj_t * remaining_ = nullptr;
-    lv_obj_t * eta_ = nullptr;
+    lv_obj_t * summary_ = nullptr;  // remaining distance and ETA
     lv_obj_t * status_ = nullptr;
 
     MapBuffer base_;     // the pristine decoded basemap
@@ -120,8 +123,15 @@ private:
     bool geometry_only_ = false;
     bool has_basemap_ = false;
 
-    uint16_t * marker_bitmap_ = nullptr;
+    uint32_t * marker_bitmap_ = nullptr;
+    uint32_t * icon_bitmap_ = nullptr;
+    /// The manoeuvre currently drawn into icon_bitmap_, so it is only
+    /// rasterised when it changes.
+    int icon_maneuver_ = -1;
     static constexpr int kMarkerSize = 24;
+    /// The usable radius of the round panel, read from the display at
+    /// create() time. Every HUD element is laid out inside it.
+    int panel_r_ = 0;
     // Cached widget state, so a repeated call with the same values does not
     // invalidate anything.
     bool marker_shown_ = false;

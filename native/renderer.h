@@ -57,6 +57,11 @@ public:
     /// panning used by the follow view.
     void blit_at(const uint16_t * src, int sw, int sh, int dx, int dy);
 
+    /// Black out everything outside the disc, the way the round panel hides
+    /// it. Without this the simulator renders a square and happily shows
+    /// HUD content that the real watch cannot display at all.
+    void mask_round(int cx, int cy, int r);
+
     /// Write the buffer as a PNG. Returns false on failure.
     bool write_png(const std::string & path) const;
 

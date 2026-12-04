@@ -65,6 +65,20 @@ void Framebuffer::draw_thick_line(int x0, int y0, int x1, int y1, int width,
                        colour);
 }
 
+void Framebuffer::mask_round(int cx, int cy, int r)
+{
+    const int r2 = r * r;
+    for (int y = 0; y < height_; ++y) {
+        for (int x = 0; x < width_; ++x) {
+            const int dx = x - cx;
+            const int dy = y - cy;
+            if (dx * dx + dy * dy > r2) {
+                px_[static_cast<size_t>(y) * width_ + x] = 0;
+            }
+        }
+    }
+}
+
 // --- text ------------------------------------------------------------------
 
 namespace {

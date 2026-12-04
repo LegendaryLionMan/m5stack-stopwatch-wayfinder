@@ -132,40 +132,45 @@ void draw_marker(render::Framebuffer & fb, int cx, int cy, double bearing_deg,
     fb.fill_circle(cx, cy, 3, kRouteBlue);
 }
 
-const char * arrow_glyph(uint8_t maneuver)
+/// The usable radius of the round panel, and the HUD geometry that has to
+/// fit inside it. These mirror firmware/src/ui/nav_face.cpp exactly: if the
+/// two drift apart, the simulator's frames stop predicting what the watch
+/// shows.
+constexpr int kPanelRadius = kPanel / 2 - 1;
+constexpr int kPillInset = 38;
+constexpr int kTopPillHeight = 92;
+constexpr int kBottomPillHeight = 66;
+constexpr int kPillMaxWidth = 300;
+constexpr int kPillMargin = 8;
+
+/// The widest centred pill that fits inside the round panel when its top edge
+/// is at `top`; zero when that band is outside the disc altogether.
+int pill_width(int top, int height)
 {
-    switch (maneuver) {
-    case 0x01: return "DEPART";
-    case 0x02: return "ARRIVE";
-    case 0x03: return "STRAIGHT";
-    case 0x04: return "TURN LEFT";
-    case 0x05: return "TURN RIGHT";
-    case 0x06: return "SLIGHT LEFT";
-    case 0x07: return "SLIGHT RIGHT";
-    case 0x08: return "SHARP LEFT";
-    case 0x09: return "SHARP RIGHT";
-    case 0x0A: return "U TURN";
-    case 0x0B: return "ROUNDABOUT";
-    case 0x0C: return "ROUNDABOUT";
-    case 0x0D: return "MERGE";
-    case 0x0E: return "FORK LEFT";
-    case 0x0F: return "FORK RIGHT";
-    case 0x10: return "ON RAMP";
-    case 0x11: return "OFF RAMP";
-    case 0x12: return "FERRY";
-    case 0x13: return "KEEP LEFT";
-    case 0x14: return "KEEP RIGHT";
-    case 0x15: return "CONTINUE";
-    default: return "TURN";
+    const int cy = kPanel / 2;
+    const int far = std::max(std::abs(top - cy), std::abs(top + height - cy));
+    if (far >= kPanelRadius) {
+        return 0;
     }
+    const int half = static_cast<int>(std::sqrt(
+        static_cast<double>(kPanelRadius) * kPanelRadius -
+        static_cast<double>(far) * far));
+    return std::min(kPillMaxWidth, 2 * half - 2 * kPillMargin);
 }
 
-/// A solid panel behind the HUD text so it stays readable over the map.
-void draw_panel(render::Framebuffer & fb, int y, int height)
+/// A rounded translucent-looking pill behind the HUD text, sized so its
+/// corners stay inside the round panel.
+void draw_pill(render::Framebuffer & fb, int top, int height)
 {
-    fb.fill_rect(0, y, kPanel, height, kPanelBg);
-    fb.hline(0, kPanel - 1, y, kPanelEdge);
-    fb.hline(0, kPanel - 1, y + height - 1, kPanelEdge);
+    const int width = pill_width(top, height);
+    if (width <= 0) {
+        return;
+    }
+    const int x = kPanel / 2 - width / 2;
+    const int r = height / 2;
+    fb.fill_rect(x + r, top, width - 2 * r, height, kPanelBg);
+    fb.fill_circle(x + r, top + r, r, kPanelBg);
+    fb.fill_circle(x + width - r - 1, top + r, r, kPanelBg);
 }
 
 /// Where the map is placed on the panel.
@@ -577,40 +582,50 @@ int main(int argc, char ** argv)
             // --- HUD -------------------------------------------------------
             const nav::StepInfo * s = model.next_step();
 
-            // Top band: next manoeuvre and the distance to it.
-            draw_panel(fb, 0, 104);
+            // Upper pill: the next manoeuvre and the distance to it. Its width
+            // comes from the chord of the round panel at this height, so the
+            // text can never sit outside the visible disc.
+            const int top_y = kPanel / 2 - kPanelRadius + kPillInset;
+            const int top_w = pill_width(top_y, kTopPillHeight);
+            draw_pill(fb, top_y, kTopPillHeight);
             if (s) {
-                draw_maneuver(fb, 50, 50, s->maneuver, kText);
+                draw_maneuver(fb, kPanel / 2 - top_w / 2 + 14 + 28,
+                              top_y + 6 + 28, s->maneuver, kText);
                 const double d = model.distance_to_next_step_m();
                 const std::string dist = geo::format_distance_m(d < 0 ? 0 : d);
-                fb.draw_text(92, 22, dist, kText, 3);
+                fb.draw_text(kPanel / 2 - top_w / 2 + 14 + 56 + 10, top_y + 22,
+                             dist, kText, 3);
                 if (!s->text.empty()) {
-                    // Long instructions are clipped to the panel width.
+                    // Long instructions are clipped to the pill's width.
                     std::string t = s->text;
-                    const int max_chars = 56;
+                    const int max_chars = std::max(8, (top_w - 28) / 6);
                     if (static_cast<int>(t.size()) > max_chars) {
                         t = t.substr(0, max_chars);
                     }
-                    fb.draw_text(92, 62, t, kTextDim, 1);
+                    fb.draw_text_centred(kPanel / 2, top_y + kTopPillHeight - 22,
+                                         t, kTextDim, 1);
                 }
             } else {
-                fb.draw_text(30, 40, "NO ROUTE", kTextDim, 2);
+                fb.draw_text_centred(kPanel / 2, top_y + 36, "NO ROUTE",
+                                     kTextDim, 2);
             }
 
-            // Bottom band: what is left, the ETA and the link state.
-            draw_panel(fb, 372, kPanel - 372);
+            // Lower pill: what is left, the ETA and the link state.
+            const int bottom_y =
+                kPanel / 2 + kPanelRadius - kPillInset - kBottomPillHeight;
+            draw_pill(fb, bottom_y, kBottomPillHeight);
             char line1[96];
-            char line2[96];
-            std::snprintf(line1, sizeof(line1), "%s   %s",
+            std::snprintf(line1, sizeof(line1), "%s  -  %s",
                           geo::format_distance_m(model.remaining_m()).c_str(),
                           geo::format_duration_s(model.eta_s()).c_str());
-            std::snprintf(line2, sizeof(line2), "%s   %s   -61 dBm",
-                          nav::state_name(model.state()),
-                          arrow_glyph(s ? s->maneuver : 0));
-            fb.draw_text_centred(kPanel / 2, 384, line1, kText, 2);
-            fb.draw_text_centred(kPanel / 2, 412, line2, kTextDim, 1);
+            fb.draw_text_centred(kPanel / 2, bottom_y + 10, line1, kText, 2);
             if (model.off_route(60.0)) {
-                fb.draw_text_centred(kPanel / 2, 434, "OFF ROUTE", kWarn, 1);
+                fb.draw_text_centred(kPanel / 2, bottom_y + 40, "OFF ROUTE",
+                                     kWarn, 1);
+            } else {
+                fb.draw_text_centred(kPanel / 2, bottom_y + 40,
+                                     nav::state_name(model.state()), kTextDim,
+                                     1);
             }
 
             if (model.state() == nav::State::Degraded) {
@@ -619,6 +634,11 @@ int main(int argc, char ** argv)
             if (model.state() == nav::State::BasemapLoading) {
                 fb.draw_text_centred(kPanel / 2, 210, "LOADING MAP", kTextDim, 2);
             }
+
+            // The panel is round: anything outside the disc is simply not
+            // there on the watch. Mask it so a frame cannot look acceptable
+            // while the real display would cut it off.
+            fb.mask_round(kPanel / 2, kPanel / 2, kPanelRadius);
 
             char path[512];
             std::snprintf(path, sizeof(path), "%s/frame_%04d.png",
