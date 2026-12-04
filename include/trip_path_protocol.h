@@ -95,6 +95,7 @@ typedef enum {
     TPATH_MSG_BASEMAP_BEGIN   = 0x14,
     TPATH_MSG_BASEMAP_CHUNK   = 0x15,
     TPATH_MSG_BASEMAP_END     = 0x16,
+    TPATH_MSG_HAZARD          = 0x17,
 
     // watch -> phone, EVENT characteristic
     TPATH_MSG_HELLO_ACK       = 0x80,
@@ -286,6 +287,27 @@ typedef struct {
 #define TPATH_STEP_FIXED_SIZE 13u
 
 #define TPATH_STEP_HAS_TEXT 0x01u
+
+// ---------------------------------------------------------------------------
+// HAZARD (0x17) phone -> watch, DATA
+//
+// One hazard ahead of the driver: a speed camera today, other kinds later.
+// Sent only when it changes, without ACK_REQUIRED. kind == TPATH_HAZARD_NONE
+// clears the alert, so the watch never has to time it out.
+// ---------------------------------------------------------------------------
+
+#define TPATH_HAZARD_NONE         0x00u
+#define TPATH_HAZARD_SPEED_CAMERA 0x01u
+
+typedef struct {
+    uint8_t  kind;            /* TPATH_HAZARD_*                              */
+    uint8_t  speed_limit_kmh; /* 0 when the source has no limit              */
+    uint16_t distance_m;      /* along the route, 0 when unknown             */
+    int32_t  lat_e7;
+    int32_t  lon_e7;
+} __attribute__((packed)) tpath_hazard_t;
+
+#define TPATH_HAZARD_SIZE 12u
 
 // ---------------------------------------------------------------------------
 // FIX (0x13) phone -> watch, DATA
@@ -523,6 +545,7 @@ TPATH_STATIC_ASSERT(sizeof(tpath_set_options_t)      == TPATH_SET_OPTIONS_SIZE, 
 TPATH_STATIC_ASSERT(sizeof(tpath_route_meta_t)       == TPATH_ROUTE_META_SIZE,    "route_meta");
 TPATH_STATIC_ASSERT(sizeof(tpath_chunk_hdr_t)        == TPATH_CHUNK_HDR_SIZE,     "chunk_hdr");
 TPATH_STATIC_ASSERT(sizeof(tpath_step_t)             == TPATH_STEP_FIXED_SIZE,    "step");
+TPATH_STATIC_ASSERT(sizeof(tpath_hazard_t)          == TPATH_HAZARD_SIZE,       "hazard");
 TPATH_STATIC_ASSERT(sizeof(tpath_fix_t)              == TPATH_FIX_SIZE,           "fix");
 TPATH_STATIC_ASSERT(sizeof(tpath_basemap_begin_t)    == TPATH_BASEMAP_BEGIN_SIZE, "basemap_begin");
 TPATH_STATIC_ASSERT(sizeof(tpath_basemap_end_t)      == TPATH_BASEMAP_END_SIZE,   "basemap_end");

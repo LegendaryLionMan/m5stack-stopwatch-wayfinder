@@ -362,6 +362,23 @@ void test_messages()
     check(s.has_text(), "the text flag");
     check_str(s.text, "Turn left", "the instruction text");
 
+    // HAZARD -> parse.
+    tpath::Frame hz = tpath::make_hazard(TPATH_HAZARD_SPEED_CAMERA, 50, 250,
+                                         385000000, -122200000);
+    tpath::Hazard hazard;
+    check(tpath::parse_hazard(hz, hazard), "HAZARD parses");
+    check_eq(hazard.kind, TPATH_HAZARD_SPEED_CAMERA, "the hazard kind");
+    check_eq(hazard.speed_limit_kmh, 50, "the speed limit");
+    check_eq(hazard.distance_m, 250, "the distance to the hazard");
+    check_eq(hazard.lat_e7, 385000000, "the hazard latitude");
+    check_eq(hazard.lon_e7, -122200000, "the hazard longitude");
+    check_eq(hz.payload.size(), TPATH_HAZARD_SIZE, "the hazard payload size");
+
+    // A truncated payload must be refused, not read past the end.
+    tpath::Frame short_hz = hz;
+    short_hz.payload.resize(4);
+    check(!tpath::parse_hazard(short_hz, hazard), "a short HAZARD is refused");
+
     // FIX -> parse.
     tpath::Fix fix;
     fix.lat_e7 = 385000420;

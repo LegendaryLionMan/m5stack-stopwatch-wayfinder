@@ -154,6 +154,26 @@
       "hex": "a50112000c0016000300040140a2f2164060b7f8095475726e206c656674"
     },
     {
+      "name": "HAZARD",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 23,
+      "type_name": "TPATH_MSG_HAZARD",
+      "payload_len": 12,
+      "expect_payload": 12,
+      "total_len": 20,
+      "notes": "kind 1 = speed camera, 250 m ahead on the route, limit 50 km/h. Sent only when it changes; kind 0 clears it.",
+      "fields": {
+        "kind": "0x01 (speed_camera)",
+        "speed_limit_kmh": 50,
+        "distance_m": 250,
+        "lat_e7": 385000000,
+        "lon_e7": -122200000
+      },
+      "hex": "a50117000e000c000132fa0040a2f2164060b7f8"
+    },
+    {
       "name": "FIX",
       "direction": "phone->watch",
       "characteristic": "DATA",

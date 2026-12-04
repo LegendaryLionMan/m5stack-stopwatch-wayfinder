@@ -134,6 +134,14 @@ struct Step {
     bool has_text() const { return (flags & TPATH_STEP_HAS_TEXT) != 0; }
 };
 
+struct Hazard {
+    uint8_t kind = 0;
+    uint8_t speed_limit_kmh = 0;
+    uint16_t distance_m = 0;
+    int32_t lat_e7 = 0;
+    int32_t lon_e7 = 0;
+};
+
 struct BasemapBegin {
     uint32_t map_id = 0;
     uint32_t jpeg_len = 0;
@@ -205,6 +213,8 @@ Frame make_route_meta(uint32_t route_id, uint16_t polyline_len, uint16_t point_c
 Frame make_polyline_chunk(uint16_t index, uint16_t count, const char * data, size_t len);
 Frame make_step(uint16_t index, uint8_t maneuver, int32_t lat_e7, int32_t lon_e7,
                 const std::string & text);
+Frame make_hazard(uint8_t kind, uint8_t speed_limit_kmh, uint16_t distance_m,
+                  int32_t lat_e7, int32_t lon_e7);
 Frame make_fix(const Fix & fix);
 Frame make_basemap_begin(const BasemapBegin & b);
 Frame make_basemap_chunk(uint16_t index, uint16_t count, const uint8_t * data, size_t len);
@@ -235,6 +245,7 @@ bool parse_hello_ack(const Frame & f, HelloAck & out);
 bool parse_route_meta(const Frame & f, RouteMeta & out);
 bool parse_fix(const Frame & f, Fix & out);
 bool parse_step(const Frame & f, Step & out);
+bool parse_hazard(const Frame & f, Hazard & out);
 bool parse_basemap_begin(const Frame & f, BasemapBegin & out);
 bool parse_chunk(const Frame & f, uint16_t & index, uint16_t & count,
                  const uint8_t *& data, size_t & len);

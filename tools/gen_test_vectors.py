@@ -333,6 +333,31 @@ def build_vectors(h: dict) -> list:
         expect_payload=S["TPATH_STEP_FIXED_SIZE"] + len("Turn left"),
     )
 
+    hazard_p = (
+        u8(0x01)
+        + u8(50)
+        + u16(250)
+        + i32(385000000)
+        + i32(-122200000)
+    )
+    add(
+        "HAZARD",
+        "phone->watch",
+        "DATA",
+        hazard_p,
+        frame(T["TPATH_MSG_HAZARD"], hazard_p, 14),
+        "kind 1 = speed camera, 250 m ahead on the route, limit 50 km/h. "
+        "Sent only when it changes; kind 0 clears it.",
+        {
+            "kind": "0x01 (speed_camera)",
+            "speed_limit_kmh": 50,
+            "distance_m": 250,
+            "lat_e7": 385000000,
+            "lon_e7": -122200000,
+        },
+        expect_payload=S["TPATH_HAZARD_SIZE"],
+    )
+
     fix_p = (
         i32(385000420)
         + i32(-122200150)

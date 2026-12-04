@@ -8,6 +8,7 @@
 | `ROUTE_META` | phone->watch | DATA | `0x10` | 36 B | 44 B |
 | `POLYLINE_CHUNK` | phone->watch | DATA | `0x11` | 29 B | 37 B |
 | `STEP` | phone->watch | DATA | `0x12` | 22 B | 30 B |
+| `HAZARD` | phone->watch | DATA | `0x17` | 12 B | 20 B |
 | `FIX` | phone->watch | DATA | `0x13` | 20 B | 28 B |
 | `BASEMAP_BEGIN` | phone->watch | DATA | `0x14` | 32 B | 40 B |
 | `BASEMAP_CHUNK` | phone->watch | DATA | `0x15` | 42 B | 50 B |

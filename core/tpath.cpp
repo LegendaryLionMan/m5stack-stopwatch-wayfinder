@@ -244,6 +244,21 @@ Frame make_step(uint16_t index, uint8_t maneuver, int32_t lat_e7, int32_t lon_e7
     return f;
 }
 
+Frame make_hazard(uint8_t kind, uint8_t speed_limit_kmh, uint16_t distance_m,
+                  int32_t lat_e7, int32_t lon_e7)
+{
+    Frame f;
+    f.type = TPATH_MSG_HAZARD;
+    tpath_hazard_t h{};
+    h.kind = kind;
+    h.speed_limit_kmh = speed_limit_kmh;
+    h.distance_m = distance_m;
+    h.lat_e7 = lat_e7;
+    h.lon_e7 = lon_e7;
+    put_pod(f.payload, h);
+    return f;
+}
+
 Frame make_fix(const Fix & fix)
 {
     Frame f;
@@ -580,6 +595,23 @@ bool parse_step(const Frame & f, Step & out)
     out.text.assign(reinterpret_cast<const char *>(f.payload.data()) +
                         TPATH_STEP_FIXED_SIZE,
                     n);
+    return true;
+}
+
+bool parse_hazard(const Frame & f, Hazard & out)
+{
+    if (f.type != TPATH_MSG_HAZARD) {
+        return false;
+    }
+    tpath_hazard_t h{};
+    if (!get_pod(f.payload, 0, h)) {
+        return false;
+    }
+    out.kind = h.kind;
+    out.speed_limit_kmh = h.speed_limit_kmh;
+    out.distance_m = h.distance_m;
+    out.lat_e7 = h.lat_e7;
+    out.lon_e7 = h.lon_e7;
     return true;
 }
 
