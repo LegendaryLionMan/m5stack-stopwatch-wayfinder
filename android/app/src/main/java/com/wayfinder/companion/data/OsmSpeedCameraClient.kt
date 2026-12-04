@@ -30,8 +30,8 @@ class OsmSpeedCameraClient {
 
     companion object {
         private const val TAG = "OsmCameras"
-        private const val CELL_DEG = 0.01
-        private const val BOX_DEG = 0.03
+        const val CELL_DEG = 0.01
+        const val BOX_DEG = 0.03
         private const val TIMEOUT_MS = 10_000
         private const val USER_AGENT = "wayfinder-companion/1.0 (trip-path hazard)"
 
@@ -43,19 +43,33 @@ class OsmSpeedCameraClient {
 
         /** `maxspeed` is sometimes "50", sometimes "50 km/h" or "30 mph". */
         private val LIMIT_RE = Regex("\\d+")
+
+        /**
+         * The query box for a position, as [south, north, west, east].
+         *
+         * It is centred on the 0.01 degree cell the position falls in, never on
+         * the position itself: the server learns which cell the phone is in,
+         * not where it is. The caller caches by this box, so it has to be the
+         * same box the query uses.
+         */
+        fun cellBox(latitude: Double, longitude: Double): DoubleArray {
+            val cellLat = Math.round(latitude / CELL_DEG) * CELL_DEG
+            val cellLon = Math.round(longitude / CELL_DEG) * CELL_DEG
+            return doubleArrayOf(
+                cellLat - BOX_DEG,
+                cellLat + BOX_DEG,
+                cellLon - BOX_DEG,
+                cellLon + BOX_DEG,
+            )
+        }
     }
 
     /** Blocking: call it from a worker thread. */
     fun fetch(latitude: Double, longitude: Double): List<SpeedCamera> {
-        val cellLat = Math.round(latitude / CELL_DEG) * CELL_DEG
-        val cellLon = Math.round(longitude / CELL_DEG) * CELL_DEG
-        val south = cellLat - BOX_DEG
-        val north = cellLat + BOX_DEG
-        val west = cellLon - BOX_DEG
-        val east = cellLon + BOX_DEG
+        val box = cellBox(latitude, longitude)
         val query = "[out:json][timeout:25];" +
             "node[\"highway\"=\"speed_camera\"]" +
-            "($south,$west,$north,$east);out body;"
+            "(${box[0]},${box[2]},${box[1]},${box[3]});out body;"
         val body = "data=" + URLEncoder.encode(query, "UTF-8")
         for (endpoint in ENDPOINTS) {
             try {

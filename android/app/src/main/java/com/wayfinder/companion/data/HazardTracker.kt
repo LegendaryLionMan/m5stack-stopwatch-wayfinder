@@ -25,8 +25,6 @@ class HazardTracker(private val client: OsmSpeedCameraClient = OsmSpeedCameraCli
         private const val RETRY_MS = 60_000L
         private const val OFF_ROUTE_M = 60.0
         private const val RESEND_M = 25
-        private const val CELL_DEG = 0.01
-        private const val BOX_DEG = 0.03
     }
 
     private var cameras: List<SpeedCamera> = emptyList()
@@ -52,20 +50,30 @@ class HazardTracker(private val client: OsmSpeedCameraClient = OsmSpeedCameraCli
     }
 
     /** Blocking: call it from a worker thread. */
-    @Synchronized
     fun refresh(latitude: Double, longitude: Double) {
-        lastAttemptAt = System.currentTimeMillis()
-        val cellLat = Math.round(latitude / CELL_DEG) * CELL_DEG
-        val cellLon = Math.round(longitude / CELL_DEG) * CELL_DEG
-        boxSouth = cellLat - BOX_DEG
-        boxNorth = cellLat + BOX_DEG
-        boxWest = cellLon - BOX_DEG
-        boxEast = cellLon + BOX_DEG
-        haveBox = true
-        val fetched = client.fetch(latitude, longitude)
-        if (fetched.isNotEmpty()) {
-            cameras = fetched
-            Log.i(TAG, "${fetched.size} cameras in the box")
+        // The attempt is recorded before the fetch, so the fixes that arrive
+        // while it is in flight do not each queue another query.
+        synchronized(this) { lastAttemptAt = System.currentTimeMillis() }
+        // The fetch deliberately runs outside the lock: update() is called from
+        // the thread that delivers the fix, and it must never wait for the
+        // network.
+        val fetched = try {
+            client.fetch(latitude, longitude)
+        } catch (e: Exception) {
+            Log.w(TAG, "the camera fetch failed: ${e.message}")
+            emptyList()
+        }
+        synchronized(this) {
+            val box = OsmSpeedCameraClient.cellBox(latitude, longitude)
+            boxSouth = box[0]
+            boxNorth = box[1]
+            boxWest = box[2]
+            boxEast = box[3]
+            haveBox = true
+            if (fetched.isNotEmpty()) {
+                cameras = fetched
+                Log.i(TAG, "${fetched.size} cameras in the box")
+            }
         }
     }
 
