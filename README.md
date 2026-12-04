@@ -99,7 +99,7 @@ python3 tools/fake_phone.py --port 5555 --provider google --api-key "$GOOGLE_MAP
 | **`tests/`** | Unit tests for the core |
 | **`firmware/`** | The ESP32 firmware sources and the integration guide |
 | **`android/`** | The Android companion app |
-| **`testvectors/`** | 23 machine-checked vectors, generated from the header |
+| **`testvectors/`** | 24 machine-checked vectors, generated from the header |
 | **`diagrams/`** | Four self-contained HTML diagrams |
 
 ---

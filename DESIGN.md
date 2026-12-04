@@ -93,6 +93,7 @@ This is a small thing that would otherwise produce a 1–2 px off-centre dial, a
 | Polyline decode + Web Mercator projection | `src/watch/geo.{h,cpp}` — new; pure model, natively testable, no Arduino dependency |
 | Basemap decode + layer compositor | `src/ui/nav_face.{h,cpp}` — new; alongside `watch_face.cpp` |
 | `WatchApp` implementation | `src/app/nav_app.{h,cpp}` — new; plugs into the existing `WatchApp` lifecycle |
+| Speed-camera hazard | `android/.../data/{OsmSpeedCameraClient,RouteProjection,HazardTracker}.kt` — phone side; `nav_model`, `nav_face` — watch side |
 | Protocol test vectors | `testvectors/` — generated from the normative header |
 
 The template's `WatchApp` interface is exactly the right seam:

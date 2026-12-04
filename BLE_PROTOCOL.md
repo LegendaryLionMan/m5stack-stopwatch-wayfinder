@@ -9,7 +9,7 @@
 | Byte order | Little-endian for all multi-byte integers |
 | Text | UTF-8, length-prefixed, never NUL-terminated |
 | Normative header | [`include/trip_path_protocol.h`](include/trip_path_protocol.h) |
-| Test vectors | [`testvectors/vectors.txt`](testvectors/vectors.txt) (23 vectors, machine-checked) |
+| Test vectors | [`testvectors/vectors.txt`](testvectors/vectors.txt) (24 vectors, machine-checked) |
 
 > **This document and the header are one artefact.** Every size, code and offset below is asserted at compile time by the header's `TPATH_STATIC_ASSERT` block and re-validated by `tools/gen_test_vectors.py --check`. If the two ever disagree, the build fails — do not patch one without the other.
 
@@ -345,6 +345,24 @@ size  field
 4    map_id
 2    crc16             repeat of the BASEMAP_BEGIN value
 ```
+
+#### `HAZARD` — `0x17`
+
+One hazard ahead of the driver. Sent only when it changes, without
+`ACK_REQUIRED`; `kind == TPATH_HAZARD_NONE` clears it, so the watch never has
+to time it out. The phone owns the decision, the watch only displays it.
+
+```
+size  field
+1    kind              0x00 none · 0x01 speed camera
+1    speed_limit_kmh   0 when the source has no limit
+2    distance_m        along the route, 0 when unknown
+4    lat_e7            degrees × 1e7
+4    lon_e7            degrees × 1e7
+```
+
+The payload is exactly `TPATH_HAZARD_SIZE` (12) bytes. A frame with a short
+payload is refused, like every other typed frame.
 
 ### 5.3 Watch → phone (EVENT)
 
