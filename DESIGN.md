@@ -94,6 +94,7 @@ This is a small thing that would otherwise produce a 1–2 px off-centre dial, a
 | Basemap decode + layer compositor | `src/ui/nav_face.{h,cpp}` — new; alongside `watch_face.cpp` |
 | `WatchApp` implementation | `src/app/nav_app.{h,cpp}` — new; plugs into the existing `WatchApp` lifecycle |
 | Speed-camera hazard | `android/.../data/{OsmSpeedCameraClient,RouteProjection,HazardTracker}.kt` — phone side; `nav_model`, `nav_face` — watch side |
+| Hazard country policy | `android/.../data/{CountryPolicy,CountryResolver,GeocoderCountryResolver}.kt` — alerts by default, opt-out per country; no key, no permission |
 | Protocol test vectors | `testvectors/` — generated from the normative header |
 
 The template's `WatchApp` interface is exactly the right seam:

@@ -14,11 +14,15 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import com.wayfinder.companion.ble.TpathBleClient
+import com.wayfinder.companion.data.AndroidHazardLog
+import com.wayfinder.companion.data.CountryPolicy
+import com.wayfinder.companion.data.GeocoderCountryResolver
 import com.wayfinder.companion.data.GoogleRoutesClient
 import com.wayfinder.companion.data.GoogleStaticMapsClient
 import com.wayfinder.companion.data.HazardTracker
 import com.wayfinder.companion.data.LocationProvider
 import com.wayfinder.companion.data.OfflineProvider
+import com.wayfinder.companion.data.OsmSpeedCameraClient
 import com.wayfinder.companion.model.Fix
 import com.wayfinder.companion.model.LatLon
 import com.wayfinder.companion.model.Route
@@ -74,9 +78,22 @@ class NavService : Service() {
     /**
      * Speed cameras ahead on the route. The selection is pure, so it runs on
      * the thread that delivers the fix; the Overpass fetch that fills its
-     * cache is posted to [worker].
+     * cache and the country lookup that decides whether the country alerts at
+     * all are posted to [worker].
      */
-    private val hazards = HazardTracker()
+    private val hazards = HazardTracker(
+        source = OsmSpeedCameraClient(),
+        policy = CountryPolicy(),
+        log = AndroidHazardLog("HazardTracker"),
+    )
+
+    /**
+     * The country for the hazard policy: no key, no account, no permission.
+     *
+     * Lazy because a Service's fields are initialised before the framework
+     * attaches its context, so there is nothing to hand a geocoder yet.
+     */
+    private val countries by lazy { GeocoderCountryResolver(applicationContext) }
 
     /**
      * Set when the session runs without a Google API key: the route, the
@@ -482,9 +499,27 @@ class NavService : Service() {
         if (hazard != null) {
             ble?.send(hazard)
         }
-        if (!worker.isShutdown && hazards.needsRefresh(now, latitude, longitude)) {
-            worker.execute { hazards.refresh(latitude, longitude) }
+        if (!worker.isShutdown) {
+            if (hazards.needsCountry(now, latitude, longitude)) {
+                worker.execute { resolveCountry(latitude, longitude) }
+            }
+            if (hazards.needsRefresh(now, latitude, longitude)) {
+                worker.execute { hazards.refresh(latitude, longitude) }
+            }
         }
+    }
+
+    /**
+     * Look the country up once per session, and again after a border.
+     *
+     * The tracker keeps the answer; this only tells the user which way the
+     * policy went, because an alert that never appears is the failure that is
+     * hardest to notice.
+     */
+    private fun resolveCountry(latitude: Double, longitude: Double) {
+        val code = hazards.resolveCountry(countries, latitude, longitude)
+        val where = if (code != null) "in $code" else "with an unknown country"
+        report("Speed-camera alerts are ${if (hazards.alertsEnabled()) "on" else "off"} $where")
     }
 
     /**

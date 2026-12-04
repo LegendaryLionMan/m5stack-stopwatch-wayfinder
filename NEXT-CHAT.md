@@ -30,6 +30,24 @@ Still open from this run: the phone session (`tools/phone_session.py`), and a
 photograph of the panel — the host cannot capture the display, so the pill's
 appearance is still only checked in the simulator.
 
+## Latest: the country policy is implemented and checked (2026-12-04)
+
+`HazardTracker` now gates alerts on a bundled per-country table that **alerts by
+default** and opts a country out one line at a time (`data/CountryPolicy.kt`;
+`SHIPPED` is empty, so nothing is silenced today). The country comes from the
+platform `Geocoder` — no key, no account, no permission — resolved on the worker
+once per session and again once the fix leaves a half-degree box, which is a
+border rather than a junction. An unknown country follows the default, so a
+missing geocoder or a failed lookup can never silence an alert. When a country
+does not alert, the tracker stops fetching cameras and takes the pill down with
+a single `HAZARD_NONE` frame.
+
+The Android pieces (Overpass, the geocoder, logcat) now arrive through
+interfaces, so the whole decision runs on a plain JVM:
+`android/tools/HazardPolicyCheck.kt` (58 checks) is wired into `verify.sh`,
+which also fails if one of those sources grows an `import android…` line.
+Still never run on a phone: the Overpass fetch itself and the frame timing.
+
 ## This session: a full review, and the fixes that came out of it
 
 The project had no version control. It has one now, and the review started
@@ -168,9 +186,11 @@ reason/battery/rssi/uptime. **A null intent on a system restart never called
 - The hazard alert has never run on the watch: it has only been rendered by the
   desktop simulator. **Superseded:** the host-driven hazard path now runs on the
   flashed watch (see "Latest" above). The Overpass fetch, the route projection
-  and the frame timing have still never run on the phone. `OsmSpeedCameraClient`,
-  `RouteProjection` and `HazardTracker` have no automated test — they are only
-  compiled by the APK build, while `verify.sh` checks the HAZARD codec.
+  and the frame timing have still never run on the phone.
+  **Superseded in part:** `RouteProjection`, `HazardTracker` and the country
+  policy are now exercised on a plain JVM by `android/tools/HazardPolicyCheck.kt`
+  in `verify.sh`. `OsmSpeedCameraClient` is still only compiled by the APK
+  build.
 - BLE throughput and battery life during a session are unmeasured.
 - The simulator's frames still use its own simpler manoeuvre arrow and the
   5x7 bitmap font, so they show the watch's *geometry* but not its real

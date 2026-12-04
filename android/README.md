@@ -94,8 +94,43 @@ the decoded basemap and the watch's state.
 | `data/GoogleRoutesClient.kt` | The Routes API. |
 | `data/GoogleStaticMapsClient.kt` | The Static Maps API. |
 | `data/LocationProvider.kt` | 1 Hz fixes from the framework LocationManager. |
+| `data/SpeedCamera.kt` | The camera record, the Overpass query box and the source seam. |
+| `data/OsmSpeedCameraClient.kt` | Speed cameras from OpenStreetMap, through Overpass. |
+| `data/RouteProjection.kt` | Projects a point onto the route polyline. |
+| `data/CountryPolicy.kt` | Which countries alert: on by default, opt out per country. |
+| `data/CountryResolver.kt` | The seam for "which country is this position in". |
+| `data/GeocoderCountryResolver.kt` | That seam, on the platform geocoder: no key, no permission. |
+| `data/HazardTracker.kt` | Picks the camera ahead on the route and gates it by country. |
+| `data/HazardLog.kt` | The tracker's logging seam, so it can run without Android. |
+| `data/AndroidHazardLog.kt` | That seam, on logcat. |
 | `NavService.kt` | The foreground service that runs the session. |
 | `MainActivity.kt` | The single screen. |
+
+## Speed-camera alerts and the country policy
+
+`HazardTracker` turns "camera ahead on the route" into a `HAZARD` frame. It
+fetches cameras from OpenStreetMap through Overpass (no key, no account) into a
+box around the **0.01° cell** the fix falls in — never the exact fix, so the
+server learns which cell the phone is in, not where it is.
+
+Which countries alert is a bundled table in `CountryPolicy`:
+
+* **Alerts are on by default.** `SHIPPED` is empty, so no country is silenced
+  today and the behaviour is what it was before the policy existed.
+* **Opt a country out** by adding its ISO 3166-1 alpha-2 code:
+  `val SHIPPED = mapOf("XX" to false)`.
+* **An unknown country follows the default**, so a missing geocoder, an offline
+  lookup or a code the table has never seen can never silence an alert.
+
+The country comes from the platform `Geocoder`: no key, no account and no
+permission. It is resolved on the worker thread — once per session, and again
+when the fix leaves a half-degree box around the last lookup, which is a border
+crossing rather than a junction. When the country does not alert, the tracker
+stops fetching cameras and takes the pill down with a single `HAZARD_NONE`
+frame.
+
+> The camera data is ODbL: the app has to credit OpenStreetMap contributors
+> wherever it ships.
 
 ## Checking the codec against the watch
 
@@ -114,6 +149,31 @@ java -jar /tmp/vectorcheck.jar ../testvectors/vectors.json
 
 It prints `15 checks, 0 failure(s)` when the Android codec and the watch
 agree on every byte.
+
+## Checking the hazard policy on a desktop JVM
+
+The tracker, the policy and the query box carry no Android imports — Overpass,
+the geocoder and logcat all arrive through interfaces — so the whole decision
+runs without a phone:
+
+```bash
+cd android
+kotlinc -nowarn \
+    app/src/main/java/com/wayfinder/companion/data/SpeedCamera.kt \
+    app/src/main/java/com/wayfinder/companion/data/HazardLog.kt \
+    app/src/main/java/com/wayfinder/companion/data/CountryPolicy.kt \
+    app/src/main/java/com/wayfinder/companion/data/CountryResolver.kt \
+    app/src/main/java/com/wayfinder/companion/data/HazardTracker.kt \
+    app/src/main/java/com/wayfinder/companion/data/RouteProjection.kt \
+    app/src/main/java/com/wayfinder/tpath/TpathProtocol.kt \
+    app/src/main/java/com/wayfinder/tpath/TpathCodec.kt \
+    tools/HazardPolicyCheck.kt -include-runtime -d /tmp/hazardcheck.jar
+java -jar /tmp/hazardcheck.jar
+```
+
+`verify.sh` runs exactly this, and fails if one of those files grows an
+`import android…` line, because that is how the policy quietly stops being
+testable.
 
 ## What still has to be tested on a device
 

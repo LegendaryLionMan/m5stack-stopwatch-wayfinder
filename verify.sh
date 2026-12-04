@@ -218,6 +218,51 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+step "The phone-side hazard policy behaves"
+
+# The tracker, the country policy and the Overpass query box are pure Kotlin,
+# so the whole decision — is there a camera ahead, and does this country alert
+# at all — runs on a desktop JVM. Overpass, the geocoder and logcat arrive
+# through interfaces and are faked in the check.
+if command -v "$KOTLINC" >/dev/null 2>&1 || [ -x "$KOTLINC" ]; then
+    KOTLIN_HAZARD_SOURCES=$(find android/app/src/main/java \
+        \( -path "*companion/data/SpeedCamera.kt" \
+        -o -path "*companion/data/HazardLog.kt" \
+        -o -path "*companion/data/CountryPolicy.kt" \
+        -o -path "*companion/data/CountryResolver.kt" \
+        -o -path "*companion/data/HazardTracker.kt" \
+        -o -path "*companion/data/RouteProjection.kt" \
+        -o -path "*tpath/TpathProtocol.kt" \
+        -o -path "*tpath/TpathCodec.kt" \) | sort)
+    OUT_DIR="${OUT_DIR:-$ROOT/.verify-out}"
+    mkdir -p "$OUT_DIR"
+    rm -f "$OUT_DIR/hazardcheck.jar"
+    # The seam is the point: if one of these files grows an Android import the
+    # check can no longer compile on a plain JVM, and the policy quietly stops
+    # being testable.
+    if grep -l '^import android' $KOTLIN_HAZARD_SOURCES >/dev/null 2>&1; then
+        bad "the hazard sources must stay free of Android imports"
+        grep -l '^import android' $KOTLIN_HAZARD_SOURCES | sed 's/^/        /'
+    else
+        "$KOTLINC" -nowarn $KOTLIN_HAZARD_SOURCES \
+            android/tools/HazardPolicyCheck.kt -include-runtime -d "$OUT_DIR/hazardcheck.jar" \
+            >"$OUT_DIR/verify_hazard.txt" 2>&1
+        if [ $? -ne 0 ] || [ ! -f "$OUT_DIR/hazardcheck.jar" ]; then
+            bad "the hazard policy does not compile"
+            sed 's/^/        /' "$OUT_DIR/verify_hazard.txt" | tail -15
+            echo
+        elif "$JAVA" -jar "$OUT_DIR/hazardcheck.jar" > /tmp/verify_out.txt 2>&1; then
+            ok "the hazard policy behaves ($(cat /tmp/verify_out.txt))"
+        else
+            bad "the hazard policy misbehaves"
+            sed 's/^/        /' /tmp/verify_out.txt | tail -20
+        fi
+    fi
+else
+    skip "no kotlinc (install the Kotlin compiler to run this)"
+fi
+
+# ---------------------------------------------------------------------------
 step "The end-to-end session"
 
 if [ "$QUICK" = "1" ]; then
