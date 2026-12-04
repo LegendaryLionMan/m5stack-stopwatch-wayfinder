@@ -177,6 +177,15 @@ void NavApp::drain_pending()
 {
     if (pending_connected_) {
         pending_connected_ = false;
+        // The cumulative ACK window belongs to the link that created it. A new
+        // central starts its own sequence space, so an ack_seq left over from
+        // the previous link would tell the phone that frames it never sent
+        // were received. The watch's own outbound sequence keeps counting: a
+        // receiver that de-duplicates would otherwise drop the first frames of
+        // a new session as repeats.
+        have_ack_ = false;
+        ack_seq_ = 0;
+        ack_bitmap_ = 0;
         model_.clear_route();
     }
     if (pending_disconnected_) {
