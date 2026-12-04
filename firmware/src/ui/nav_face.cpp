@@ -42,6 +42,9 @@ constexpr int kTopPillHeight = 92;
 constexpr int kBottomPillHeight = 66;
 /// Never wider than this, however roomy the panel is.
 constexpr int kPillMaxWidth = 300;
+/// Below this a pill cannot hold a line of text, so the HUD is dropped and
+/// the watch shows the map alone rather than clipped labels.
+constexpr int kPillMinWidth = 160;
 /// Clearance kept between a pill's corners and the edge of the disc.
 constexpr int kPillMargin = 8;
 constexpr int kPillPadding = 14;
@@ -430,12 +433,24 @@ bool NavFace::create(lv_obj_t * parent)
     lv_obj_set_pos(marker_, 0, 0);
     lv_obj_set_hidden(marker_, true);
 
-    // The upper pill: the next manoeuvre and the distance to it.
+    // Upper pill: the next manoeuvre and the distance to it. Its width comes
+    // from the chord of the round panel at this height, so the text can never
+    // sit outside the visible disc.
     const int top_y = cy - panel_r_ + kPillInset;
     const int top_w = pill_width(top_y, kTopPillHeight);
+    // Lower pill: what is left, and the link state.
+    const int bottom_y = cy + panel_r_ - kPillInset - kBottomPillHeight;
+    const int bottom_w = pill_width(bottom_y, kBottomPillHeight);
+    // On a panel too small for either pill, show the map alone: a negative
+    // label width would be worse than no HUD.
+    hud_enabled_ = top_w >= kPillMinWidth && bottom_w >= kPillMinWidth;
+    if (!hud_enabled_) {
+        Serial.println("[nav] the panel is too small for the HUD; map only");
+    }
+
     hud_top_ = lv_obj_create(root_);
     style_pill(hud_top_, kTopPillHeight);
-    lv_obj_set_size(hud_top_, top_w, kTopPillHeight);
+    lv_obj_set_size(hud_top_, std::max(1, top_w), kTopPillHeight);
     lv_obj_set_pos(hud_top_, cx - top_w / 2, top_y);
 
     icon_ = lv_image_create(hud_top_);
@@ -444,31 +459,28 @@ bool NavFace::create(lv_obj_t * parent)
     const int distance_x = kPillPadding + kIconSize + 10;
     distance_ = lv_label_create(hud_top_);
     lv_obj_set_pos(distance_, distance_x, 18);
-    lv_obj_set_width(distance_, top_w - distance_x - kPillPadding);
+    lv_obj_set_width(distance_, std::max(1, top_w - distance_x - kPillPadding));
     lv_label_set_long_mode(distance_, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_color(distance_, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_font(distance_, &lv_font_montserrat_28, LV_PART_MAIN);
 
     instruction_ = lv_label_create(hud_top_);
     lv_obj_set_pos(instruction_, kPillPadding, kTopPillHeight - 28);
-    lv_obj_set_width(instruction_, top_w - 2 * kPillPadding);
+    lv_obj_set_width(instruction_, std::max(1, top_w - 2 * kPillPadding));
     lv_label_set_long_mode(instruction_, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(instruction_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_color(instruction_, lv_color_hex(0xC3CBD9),
                                  LV_PART_MAIN);
     lv_obj_set_style_text_font(instruction_, &lv_font_montserrat_14, LV_PART_MAIN);
 
-    // The lower pill: what is left, and the link state.
-    const int bottom_y = cy + panel_r_ - kPillInset - kBottomPillHeight;
-    const int bottom_w = pill_width(bottom_y, kBottomPillHeight);
     hud_bottom_ = lv_obj_create(root_);
     style_pill(hud_bottom_, kBottomPillHeight);
-    lv_obj_set_size(hud_bottom_, bottom_w, kBottomPillHeight);
+    lv_obj_set_size(hud_bottom_, std::max(1, bottom_w), kBottomPillHeight);
     lv_obj_set_pos(hud_bottom_, cx - bottom_w / 2, bottom_y);
 
     summary_ = lv_label_create(hud_bottom_);
     lv_obj_set_pos(summary_, kPillPadding, 8);
-    lv_obj_set_width(summary_, bottom_w - 2 * kPillPadding);
+    lv_obj_set_width(summary_, std::max(1, bottom_w - 2 * kPillPadding));
     lv_label_set_long_mode(summary_, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(summary_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_color(summary_, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -476,11 +488,16 @@ bool NavFace::create(lv_obj_t * parent)
 
     status_ = lv_label_create(hud_bottom_);
     lv_obj_set_pos(status_, kPillPadding, 36);
-    lv_obj_set_width(status_, bottom_w - 2 * kPillPadding);
+    lv_obj_set_width(status_, std::max(1, bottom_w - 2 * kPillPadding));
     lv_label_set_long_mode(status_, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_color(status_, lv_color_hex(0x9AA4B8), LV_PART_MAIN);
     lv_obj_set_style_text_font(status_, &lv_font_montserrat_14, LV_PART_MAIN);
+
+    if (!hud_enabled_) {
+        lv_obj_set_hidden(hud_top_, true);
+        lv_obj_set_hidden(hud_bottom_, true);
+    }
 
     lv_obj_move_foreground(hud_top_);
     lv_obj_move_foreground(hud_bottom_);
@@ -840,7 +857,7 @@ void NavFace::hide_marker()
 
 void NavFace::update_hud(const nav::Model & model)
 {
-    if (root_ == nullptr) {
+    if (root_ == nullptr || !hud_enabled_) {
         return;
     }
     // on_tick runs on every loop iteration and lv_label_set_text invalidates

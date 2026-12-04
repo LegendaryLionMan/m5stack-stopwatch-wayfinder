@@ -265,6 +265,41 @@ void test_framing()
     const uint8_t junk[3] = {0x00, 0x11, 0x22};
     bad.feed(junk, sizeof(junk));
     check(!bad.next(out), "junk produces no frame");
+
+    // A header with the wrong version is skipped rather than waited for.
+    tpath::FrameReader badver;
+    uint8_t wrong[TPATH_FRAME_HEADER_SIZE] = {0};
+    wrong[0] = TPATH_MAGIC;
+    wrong[1] = static_cast<uint8_t>(TPATH_PROTO_VERSION + 1);
+    badver.feed(wrong, sizeof(wrong));
+    check(!badver.next(out), "a wrong version produces no frame");
+    check_eq(badver.last_error(), TPATH_ERR_BAD_VERSION,
+             "the reader reports the version error");
+    check_eq(static_cast<long long>(badver.buffered()), 0,
+             "the bad header is dropped, not buffered");
+
+    // A length beyond the maximum used to make the reader wait for 64 KB and
+    // grow its buffer without bound, wedging the link.
+    tpath::FrameReader badlen;
+    uint8_t huge[TPATH_FRAME_HEADER_SIZE] = {0};
+    huge[0] = TPATH_MAGIC;
+    huge[1] = TPATH_PROTO_VERSION;
+    huge[6] = 0xFF;
+    huge[7] = 0xFF;
+    badlen.feed(huge, sizeof(huge));
+    check(!badlen.next(out), "an oversized length produces no frame");
+    check_eq(badlen.last_error(), TPATH_ERR_BAD_LENGTH,
+             "the reader reports the length error");
+    check_eq(static_cast<long long>(badlen.buffered()), 0,
+             "nothing is buffered for a rejected header");
+
+    // Junk in front of a good frame is skipped in a single call, not one byte
+    // per notification.
+    tpath::FrameReader mixed;
+    mixed.feed(junk, sizeof(junk));
+    mixed.feed(buf, n);
+    check(mixed.next(out), "a frame behind junk is recovered in one call");
+    check_eq(out.type, TPATH_MSG_PING, "and it is the right frame");
 }
 
 // --- CRC --------------------------------------------------------------------
@@ -597,6 +632,98 @@ void test_nav_model_no_basemap()
           "the watch navigates without waiting for a basemap");
 }
 
+/// A route that arrives damaged must not be reported as ready.
+///
+/// These are the cases the old accounting got wrong: a retransmitted chunk
+/// was counted twice, so a duplicate plus a lost chunk looked complete, and
+/// the polyline decoder's failure was discarded so a truncated route still
+/// raised ROUTE_READY.
+void test_nav_model_damaged_route()
+{
+    group("nav model with a damaged route");
+
+    // A duplicate chunk plus a missing one must not complete the object.
+    {
+        nav::Model model;
+        model.on_frame(tpath::make_hello(1, 0x0F, 0x1F, "Phone"));
+        model.take_hello_event();
+
+        // Two chunks are announced, but only chunk 0 ever arrives — twice.
+        const std::string text = std::string(kTestPolyline) + kTestPolyline;
+        tpath::Frame meta = tpath::make_route_meta(
+            1, static_cast<uint16_t>(text.size()), 4, 700, 90, 0,
+            385000000, -122200000, 385050000, -122200000, 15,
+            TPATH_ROUTE_FLAG_GEOMETRY_ONLY);
+        model.on_frame(meta);
+
+        const std::string first = text.substr(0, TPATH_MAX_CHUNK_PAYLOAD > 0
+                                                     ? std::min<size_t>(
+                                                           text.size(), 20)
+                                                     : 20);
+        model.on_frame(tpath::make_polyline_chunk(0, 2, first.data(),
+                                                  first.size()));
+        model.on_frame(tpath::make_polyline_chunk(0, 2, first.data(),
+                                                  first.size()));
+        check(!model.has_route(),
+              "a duplicated chunk does not complete the route");
+        check(!model.take_route_ready_event(),
+              "and it raises no ROUTE_READY");
+    }
+
+    // A chunk index past the announced count is refused outright.
+    {
+        nav::Model model;
+        model.on_frame(tpath::make_hello(1, 0x0F, 0x1F, "Phone"));
+        model.take_hello_event();
+        tpath::Frame meta = tpath::make_route_meta(
+            1, static_cast<uint16_t>(std::strlen(kTestPolyline)), 2, 700, 90, 0,
+            385000000, -122200000, 385050000, -122200000, 15,
+            TPATH_ROUTE_FLAG_GEOMETRY_ONLY);
+        model.on_frame(meta);
+        model.on_frame(tpath::make_polyline_chunk(7, 1, kTestPolyline,
+                                                  std::strlen(kTestPolyline)));
+        check(!model.has_route(), "an out-of-range chunk index is refused");
+        check_eq(model.take_error_event(), TPATH_ERR_BAD_LENGTH,
+                 "and it raises a length error");
+    }
+
+    // A polyline that will not decode must not leave a truncated route behind.
+    {
+        nav::Model model;
+        model.on_frame(tpath::make_hello(1, 0x0F, 0x1F, "Phone"));
+        model.take_hello_event();
+
+        const std::string bad = "not-a-polyline";
+        tpath::Frame meta = tpath::make_route_meta(
+            1, static_cast<uint16_t>(bad.size()), 2, 700, 90, 0,
+            385000000, -122200000, 385050000, -122200000, 15,
+            TPATH_ROUTE_FLAG_GEOMETRY_ONLY);
+        model.on_frame(meta);
+        model.on_frame(tpath::make_polyline_chunk(0, 1, bad.data(), bad.size()));
+
+        check(!model.has_route(), "an undecodable polyline is not a route");
+        check(!model.take_route_ready_event(),
+              "and it raises no ROUTE_READY");
+        check_eq(static_cast<long long>(model.route().size()), 0,
+                 "no truncated geometry is left behind");
+        check_eq(model.take_error_event(), TPATH_ERR_POLYLINE,
+                 "it raises a polyline error");
+    }
+
+    // A refused handshake still raises the event, so the watch can answer
+    // with accepted=0 instead of leaving the phone waiting.
+    {
+        nav::Model model;
+        tpath::Frame hello = tpath::make_hello(1, 0x0F, 0x1F, "Phone");
+        hello.payload[0] = static_cast<uint8_t>(TPATH_PROTO_VERSION + 1);
+        model.on_frame(hello);
+        check(model.take_hello_event(),
+              "a bad version still raises the handshake event");
+        check(!model.hello_accepted(), "the handshake is not accepted");
+        check(model.state() == nav::State::Error, "the model goes to Error");
+    }
+}
+
 }  // namespace
 
 int main()
@@ -610,6 +737,7 @@ int main()
     test_messages();
     test_nav_model();
     test_nav_model_no_basemap();
+    test_nav_model_damaged_route();
 
     std::printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

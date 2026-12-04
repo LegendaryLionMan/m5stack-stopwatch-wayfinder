@@ -67,6 +67,8 @@ reason/battery/rssi/uptime. **A null intent on a system restart never called
 
 ## Still open — not fixed in this session
 
+**Protocol and reliability**
+
 - The phone implements none of the documented BLE reliability model: no ACK
   handling, no credit window, no retransmission timer, while
   `BLE_PROTOCOL.md:558` promises an RTO of 500 ms and 3 attempts. Either
@@ -76,19 +78,74 @@ reason/battery/rssi/uptime. **A null intent on a system restart never called
   route on connect even though the pixels stay on screen.
 - The watch sends a `PING`, which is a phone→watch type, and never answers a
   `PING` with a `PONG`. The liveness probe violates the protocol in both
-  directions.
+  directions. Wrong-direction frames are never rejected anywhere.
+- The outbox is a single FIFO with no priority, so a ~150 KB basemap starves
+  the 1 Hz FIX stream for seconds and the watch goes degraded mid-transfer.
+- The phone never waits for `ROUTE_READY` before the basemap transfer, never
+  sends `ROUTE_CLEAR`, and ignores `BASEMAP_REFRESH` / `ROUTE_EXPIRED`
+  although it enables `OPT_AUTO_REFRESH`. `RECENTER` re-plans from the
+  original origin instead of re-rendering around the current fix.
+
+**Correctness gaps that are still latent**
+
 - The C++ codec is never compared with the normative vectors — only the Kotlin
-  one is. Reordering two same-width fields in the header would keep every
-  `static_assert`, every vector and the Kotlin check green while silently
-  changing what the watch speaks. Add `offsetof` asserts to the header and a
-  C++ vector check to `verify.sh`.
-- The model still keeps its own copy of the whole JPEG in internal DRAM, on top
-  of the transport's PSRAM copy.
+  one is, and `VectorCheck.kt` covers only the 12 phone→watch encoders, not
+  the 11 watch→phone parsers. Reordering two same-width fields in the header
+  would keep every `static_assert`, every vector and the Kotlin check green
+  while silently changing what the watch speaks. Add `offsetof` asserts to the
+  header and both vector checks.
+- The model still keeps its own copy of the whole JPEG in internal DRAM, on
+  top of the transport's PSRAM copy, and the CRC is computed twice.
+- `make_ack` can build 517 bytes, over `TPATH_MAX_PAYLOAD` (504), and
+  `append()`'s failure is ignored, so the ACK is dropped silently. Cap the nack
+  list at 248.
+- The simulator decodes a basemap without checking completeness or the CRC,
+  so a corrupt map is swallowed there while the device rejects it.
+- `geo::project()` accepts a point up to 5 % outside the bounds and returns an
+  unclamped pixel, so it can draw past the image edge.
+- `device_ble.cpp` ignores the Bluedroid deinit result and clears the session
+  flag anyway — that flag is what the base firmware's Wi-Fi guard reads, so
+  Wi-Fi can start while BLE is still up. Check the return value.
+
+**Android app**
+
+- The API key is baked into the APK through `buildConfigField`, and no Kotlin
+  file ever reads `BuildConfig.GOOGLE_MAPS_API_KEY`, so a key supplied through
+  `local.properties` is silently ignored. Delete the field.
+- The manifest declares no legacy `BLUETOOTH` / `BLUETOOTH_ADMIN` permissions,
+  which `minSdk=26` devices need; a denied permission on Android 8–10 throws
+  out of the service.
+- Pressing "Start navigation" twice creates a second client and orphans the
+  first GATT connection and the old `LocationProvider`.
+- The app's UI is still three text fields and a log: no map, no destination
+  picker, no state card, and the API key is asked on every launch.
+
+**Tooling and verification**
+
 - `phone_session.py` can print four PASS lines with an empty watch log: the
   needles are only searched in the phone's log. Make it fail when the watch
-  log has no `[nav]`/`[ble]` lines.
-- The Android UI is still three text fields and a log: no map, no destination
-  picker, and the API key is asked on every launch.
+  log has no `[nav]`/`[ble]` lines, and assert the route's decoded point count
+  is greater than zero — the current needle also matches a failed parse.
+- `verify.sh` regenerates `diagrams/*.html` instead of comparing them, so a
+  stale committed diagram is silently replaced rather than detected. Add a
+  `--check` mode.
+- `tools/fake_phone.py`'s synthetic provider ignores the requested endpoints,
+  so `ble_smoke_test.py` asks for Zurich and gets San Francisco.
+
+**Not verified at all**
+
+- The firmware has not been rebuilt or flashed since these changes. The two
+  things the new image descriptors depend on were checked against the real
+  library in `.pio/libdeps/m5stack-stopwatch/lvgl`: `LV_COLOR_FORMAT_ARGB8888`
+  is `0x10` there, matching the stub, and `LV_DRAW_BUF_STRIDE_ALIGN` defaults
+  to 1, so `stride = width * 4` is right. The flash itself is still unproven.
+- The nav face's pixels on the real panel (LVGL compositing, the Montserrat
+  fonts, the disc clipping) have never been photographed.
+- The phone→watch session still has not run.
+- BLE throughput and battery life during a session are unmeasured.
+- The simulator's frames still use its own simpler manoeuvre arrow and the
+  5x7 bitmap font, so they show the watch's *geometry* but not its real
+  typography or the drawn manoeuvre badge.
 
 ## Where things stand
 

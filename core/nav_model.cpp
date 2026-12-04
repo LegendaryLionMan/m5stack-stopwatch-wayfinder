@@ -242,8 +242,15 @@ void Model::on_polyline_chunk(uint16_t index, uint16_t count,
     ++polyline_chunks_seen_;
     polyline_received_ += static_cast<uint32_t>(len);
 
-    if (polyline_chunks_seen_ < polyline_chunk_count_ ||
-        polyline_received_ != route_meta_.polyline_len) {
+    if (polyline_chunks_seen_ < polyline_chunk_count_) {
+        update_state();
+        return;
+    }
+    if (polyline_received_ != route_meta_.polyline_len) {
+        // Every chunk index arrived, so nothing more is coming, but the bytes
+        // do not add up to the object the phone announced. Say so instead of
+        // sitting in ROUTE_READY for ever.
+        ev_error_ = TPATH_ERR_BAD_LENGTH;
         update_state();
         return;
     }

@@ -132,6 +132,9 @@ private:
     /// The usable radius of the round panel, read from the display at
     /// create() time. Every HUD element is laid out inside it.
     int panel_r_ = 0;
+    /// False when the panel is too small for the HUD pills; the face then
+    /// shows the map alone.
+    bool hud_enabled_ = true;
     // Cached widget state, so a repeated call with the same values does not
     // invalidate anything.
     bool marker_shown_ = false;
