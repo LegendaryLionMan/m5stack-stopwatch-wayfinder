@@ -17,9 +17,7 @@ cd android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-You need JDK 17, Gradle 8.7+ and the Android SDK (compile SDK 34, build
-tools 34). The Gradle wrapper is not checked in; either run `gradle wrapper`
-once, or use a locally installed Gradle.
+Use JDK 17 and the Android SDK (compile SDK 34, build tools 34). The checked-in Gradle 8.7 wrapper runs as `./gradlew` on POSIX or `gradlew.bat` on Windows.
 
 ### `local.properties`
 

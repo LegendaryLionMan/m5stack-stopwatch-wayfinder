@@ -1,0 +1,28 @@
+{
+  "name": "Wayfinder",
+  "kind": "project",
+  "stage": "03",
+  "focus": "Pair the Android app with a C152 and verify route, reconnect, hazard policy, and battery behavior.",
+  "template_revision": "10b3d2389829b0e2681ac37a5b864d1e43fa57af",
+  "quick_reference": "quick-reference.html",
+  "verification": [
+    {
+      "name": "Wayfinder offline verification",
+      "scope": "host",
+      "command": [
+        "bash",
+        "verify.sh"
+      ]
+    },
+    {
+      "name": "Integrated ESP32 firmware",
+      "scope": "build",
+      "command": [
+        "bash",
+        "firmware/sync_base_firmware.sh",
+        "--build",
+        "base-firmware/m5stack-stopwatch-casio"
+      ]
+    }
+  ]
+}

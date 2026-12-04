@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wayfinder watch quick reference</title>
+<style>
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #12222f; background: #e9f0ef; }
+body { margin: 0; }
+main { max-width: 48rem; margin: auto; padding: clamp(1rem, 5vw, 3rem); background: white; }
+header { border-bottom: 0.2rem solid #176b62; }
+h1 { margin: 0; font-size: clamp(2rem, 7vw, 3.25rem); }
+h2 { font-size: 1.2rem; }
+p, li, dd { line-height: 1.5; }
+dt { font-weight: bold; }
+dd { margin: 0.2rem 0 0.8rem; }
+a { color: #075952; }
+button { padding: 0.5rem 0.75rem; font: inherit; }
+@media print {
+  :root, main { background: white; }
+  main { max-width: none; padding: 0; }
+  button { display: none; }
+  section { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Wayfinder</h1>
+<p>M5Stack StopWatch C152 and Android companion</p>
+</header>
+<section>
+<h2>Start a session</h2>
+<ol>
+<li>Turn on the Wayfinder watch firmware. It advertises automatically after boot.</li>
+<li>Open the Wayfinder app on Android. Grant the Bluetooth and location permissions needed for the session.</li>
+<li>Enter a route and select <strong>Start navigation</strong>. The app scans for the watch. Keep the phone with you so it can provide position updates.</li>
+</ol>
+<p>The app includes a synthetic demo route for setup without a map provider key. Physical Android pairing is still being verified.</p>
+</section>
+<section>
+<h2>Watch controls during navigation</h2>
+<dl>
+<dt>Press the left button (A)</dt><dd>Ask the phone to recenter the map.</dd>
+<dt>Hold the right button (B)</dt><dd>Exit navigation and return control to the base watch.</dd>
+</dl>
+</section>
+<section>
+<h2>If the watch stops updating</h2>
+<p>Bring the phone and watch close together. Check Bluetooth, permissions and the companion's session state. Use the app to start a fresh session if the link has ended.</p>
+<p><a href="android/README.md">Android setup and troubleshooting</a></p>
+</section>
+<button type="button" id="print">Print this card</button>
+</main>
+<script>document.getElementById("print").addEventListener("click", () => window.print());</script>
+</body>
+</html>

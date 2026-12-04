@@ -28,6 +28,13 @@ pio run -e m5stack-stopwatch
 file the navigation firmware needs. `main_esp32.patch` carries the six edits
 to the base firmware's `main_esp32.cpp`; §3 describes them.
 
+When the local base is already integrated, run `python tools/project.py verify`
+from the Wayfinder root. Its ESP32 check rejects stale copied navigation
+sources. To refresh the generated navigation files, run
+`bash firmware/sync_base_firmware.sh base-firmware/m5stack-stopwatch-casio`
+from the Wayfinder root after reviewing the base checkout.
+
+
 ## 2. What to copy
 
 ```
