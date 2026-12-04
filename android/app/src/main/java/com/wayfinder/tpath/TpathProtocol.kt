@@ -39,6 +39,7 @@ object Tpath {
     const val MSG_BASEMAP_BEGIN = 0x14
     const val MSG_BASEMAP_CHUNK = 0x15
     const val MSG_BASEMAP_END = 0x16
+    const val MSG_HAZARD = 0x17
 
     const val MSG_HELLO_ACK = 0x80
     const val MSG_ROUTE_READY = 0x81
@@ -52,6 +53,10 @@ object Tpath {
     const val MSG_PONG = 0x89
 
     fun isWatchToPhone(type: Int): Boolean = type >= 0x80
+
+    // ---------------------------------------------------------- hazard kinds
+    const val HAZARD_NONE = 0x00
+    const val HAZARD_SPEED_CAMERA = 0x01
 
     // ------------------------------------------------------------- GATT
     const val SERVICE_UUID = "9C7A0001-1E4D-4B8A-9F35-6C0E2A8D5B71"

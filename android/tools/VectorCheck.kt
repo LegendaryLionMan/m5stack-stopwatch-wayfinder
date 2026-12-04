@@ -121,6 +121,14 @@ fun main(args: Array<String>) {
         frameBytes(TpathCodec.step(3, Tpath.MAN_TURN_LEFT, 385000000, -122200000, "Turn left"), 12),
     )
     expect(
+        "HAZARD",
+        vectors["HAZARD"].orEmpty(),
+        frameBytes(
+            TpathCodec.hazard(Tpath.HAZARD_SPEED_CAMERA, 50, 250, 385000000, -122200000),
+            14,
+        ),
+    )
+    expect(
         "FIX",
         vectors["FIX"].orEmpty(),
         frameBytes(

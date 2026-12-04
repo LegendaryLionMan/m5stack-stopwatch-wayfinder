@@ -205,6 +205,22 @@ object TpathCodec {
         return Frame(Tpath.MSG_STEP, 0, 0, payload.toByteArray())
     }
 
+    fun hazard(
+        kind: Int,
+        speedLimitKmh: Int,
+        distanceM: Int,
+        latE7: Int,
+        lonE7: Int,
+    ): Frame {
+        val payload = ByteArrayOutputStream()
+        payload.write(kind and 0xFF)
+        payload.write(speedLimitKmh and 0xFF)
+        payload.write(le16(distanceM))
+        payload.write(le32(latE7))
+        payload.write(le32(lonE7))
+        return Frame(Tpath.MSG_HAZARD, 0, 0, payload.toByteArray())
+    }
+
     fun fix(
         latE7: Int,
         lonE7: Int,
