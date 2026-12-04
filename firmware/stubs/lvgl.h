@@ -40,6 +40,20 @@ typedef enum {
     LV_TEXT_ALIGN_RIGHT = 3,
 } lv_text_align_t;
 
+/// LVGL 9.6 (lvgl/core/lv_area.h): a point, and the largest plain coordinate.
+typedef struct {
+    int32_t x;
+    int32_t y;
+} lv_point_t;
+#define LV_COORD_TYPE_SHIFT (29U)
+#define LV_COORD_MAX ((1 << LV_COORD_TYPE_SHIFT) - 1)
+
+/// LVGL 9.6 (lvgl/font/lv_text.h): the text-rendering options the face uses.
+typedef enum {
+    LV_TEXT_FLAG_NONE = 0x00,
+    LV_TEXT_FLAG_EXPAND = 0x01,
+} lv_text_flag_t;
+
 /// LVGL 9: a radius of this value makes the object fully round.
 #define LV_RADIUS_CIRCLE 0x7FFF
 
@@ -118,3 +132,18 @@ inline void lv_label_set_text(lv_obj_t *, const char *) {}
 /// (see set_text_if_changed in nav_face.cpp) behave the same as on device.
 inline const char * lv_label_get_text(const lv_obj_t *) { return ""; }
 inline void lv_label_set_long_mode(lv_obj_t *, lv_label_long_mode_t) {}
+
+/// LVGL 9.6 (lvgl/font/lv_text.h): measure a string. The stub reports a
+/// plausible width so the layout maths can be exercised offline; the real
+/// library measures with the actual font metrics.
+inline void lv_text_get_size(lv_point_t * size_res, const char * text,
+                             const lv_font_t *, int32_t, int32_t, int32_t,
+                             lv_text_flag_t)
+{
+    int32_t width = 0;
+    for (const char * p = text; p != nullptr && *p != '\0'; ++p) {
+        width += 11;
+    }
+    size_res->x = width;
+    size_res->y = 20;
+}

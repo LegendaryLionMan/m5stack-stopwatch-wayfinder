@@ -52,6 +52,20 @@ constexpr int kPillPadding = 14;
 /// The manoeuvre badge: a blue disc with a white arrow.
 constexpr int kIconSize = 56;
 
+/// The hazard glyph in the bottom pill: a camera, rasterised the same way the
+/// manoeuvre badge is, so no asset file is added.
+///
+/// The buffer is square because the ARGB helpers below index a square; the
+/// camera itself is 30 px wide inside it, and the layout uses that width.
+constexpr int kHazardIconSize = 32;
+constexpr int kHazardGlyphW = 30;
+/// The glyph's top edge inside the pill: the drawn camera spans rows 4..27 of
+/// the buffer, so this centres it on the two labels (8..50).
+constexpr int kHazardIconY = 12;
+constexpr int kHazardIconGap = 10;
+/// The amber the hazard alert uses for the glyph and the status line.
+constexpr uint32_t kHazardAmber = 0xFFB020u;
+
 // --- ARGB8888 drawing for the small transparent bitmaps ---------------------
 
 constexpr uint32_t argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b)
@@ -234,6 +248,49 @@ void draw_maneuver(uint32_t * px, int size, uint8_t maneuver)
         arrow_path_argb(px, size, straight, 2, t, white);
         return;
     }
+}
+
+/// The camera glyph for the hazard pill, drawn into a kHazardIconSize square.
+///
+/// The lens is a transparent hole, so the pill behind the image shows through
+/// and the glyph needs no background colour of its own. The geometry matches
+/// `draw_camera_glyph` in native/main_native.cpp: 30x20 body, 11x4 viewfinder
+/// bump, lens at the centre.
+void draw_camera_argb(uint32_t * px, int size)
+{
+    const uint32_t amber = argb(255, 0xFF, 0xB0, 0x20);
+    const uint32_t clear = 0;
+
+    // Body, with the four corners cut off.
+    for (int y = 8; y <= 27; ++y) {
+        for (int x = 1; x <= 30; ++x) {
+            put_argb(px, size, x, y, amber);
+        }
+    }
+    put_argb(px, size, 1, 8, clear);
+    put_argb(px, size, 2, 8, clear);
+    put_argb(px, size, 1, 9, clear);
+    put_argb(px, size, 30, 8, clear);
+    put_argb(px, size, 29, 8, clear);
+    put_argb(px, size, 30, 9, clear);
+    put_argb(px, size, 1, 27, clear);
+    put_argb(px, size, 2, 27, clear);
+    put_argb(px, size, 1, 26, clear);
+    put_argb(px, size, 30, 27, clear);
+    put_argb(px, size, 29, 27, clear);
+    put_argb(px, size, 30, 26, clear);
+
+    // The viewfinder bump.
+    for (int y = 4; y <= 7; ++y) {
+        for (int x = 8; x <= 18; ++x) {
+            put_argb(px, size, x, y, amber);
+        }
+    }
+
+    // The lens: a hole, a ring and a pupil.
+    disc_argb(px, size, 16, 18, 7, clear);
+    ring_argb(px, size, 16, 18, 7, 2, amber);
+    disc_argb(px, size, 16, 18, 3, amber);
 }
 
 /// Fill an LVGL image descriptor for a runtime RGB565 buffer.
@@ -494,6 +551,13 @@ bool NavFace::create(lv_obj_t * parent)
     lv_obj_set_style_text_color(status_, lv_color_hex(0x9AA4B8), LV_PART_MAIN);
     lv_obj_set_style_text_font(status_, &lv_font_montserrat_14, LV_PART_MAIN);
 
+    // The hazard glyph: rasterised once, hidden until a hazard arrives.
+    bottom_w_ = bottom_w;
+    hazard_icon_ = lv_image_create(hud_bottom_);
+    draw_hazard_bitmap();
+    lv_obj_set_pos(hazard_icon_, kPillPadding - 1, kHazardIconY);
+    lv_obj_set_hidden(hazard_icon_, true);
+
     if (!hud_enabled_) {
         lv_obj_set_hidden(hud_top_, true);
         lv_obj_set_hidden(hud_bottom_, true);
@@ -524,6 +588,7 @@ void NavFace::destroy()
     instruction_ = nullptr;
     summary_ = nullptr;
     status_ = nullptr;
+    hazard_icon_ = nullptr;
     if (marker_bitmap_ != nullptr) {
         delete[] marker_bitmap_;
         marker_bitmap_ = nullptr;
@@ -531,6 +596,10 @@ void NavFace::destroy()
     if (icon_bitmap_ != nullptr) {
         delete[] icon_bitmap_;
         icon_bitmap_ = nullptr;
+    }
+    if (hazard_bitmap_ != nullptr) {
+        delete[] hazard_bitmap_;
+        hazard_bitmap_ = nullptr;
     }
     base_.reset();
     composite_.reset();
@@ -541,6 +610,10 @@ void NavFace::destroy()
     visible_ = false;
     marker_shown_ = false;
     status_colour_ = 0;
+    bottom_w_ = 0;
+    hazard_layout_on_ = false;
+    hazard_layout_distance_ = 0;
+    hazard_layout_limit_ = 0;
     map_offset_x_ = 0;
     map_offset_y_ = 0;
     icon_maneuver_ = -1;
@@ -768,6 +841,84 @@ void NavFace::set_maneuver_icon(uint8_t maneuver)
     }
 }
 
+void NavFace::draw_hazard_bitmap()
+{
+    if (hazard_bitmap_ == nullptr) {
+        hazard_bitmap_ = new uint32_t[static_cast<size_t>(kHazardIconSize) *
+                                      static_cast<size_t>(kHazardIconSize)];
+        if (hazard_bitmap_ == nullptr) {
+            return;
+        }
+    }
+    std::memset(hazard_bitmap_, 0,
+                static_cast<size_t>(kHazardIconSize) * kHazardIconSize *
+                    sizeof(uint32_t));
+    draw_camera_argb(hazard_bitmap_, kHazardIconSize);
+    static lv_image_dsc_t hazard_dsc;
+    describe_image_argb(&hazard_dsc, hazard_bitmap_, kHazardIconSize,
+                        kHazardIconSize);
+    if (hazard_icon_ != nullptr) {
+        lv_image_set_src(hazard_icon_, &hazard_dsc);
+    }
+}
+
+void NavFace::apply_hazard_layout(bool on, const char * summary,
+                                  const char * status)
+{
+    if (summary_ == nullptr || status_ == nullptr) {
+        return;
+    }
+
+    if (!on) {
+        if (!hazard_layout_on_) {
+            return;
+        }
+        // Back to the default: both labels centred across the whole pill.
+        const int width = std::max(1, bottom_w_ - 2 * kPillPadding);
+        lv_obj_set_pos(summary_, kPillPadding, 8);
+        lv_obj_set_width(summary_, width);
+        lv_obj_set_style_text_align(summary_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_pos(status_, kPillPadding, 36);
+        lv_obj_set_width(status_, width);
+        lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        if (hazard_icon_ != nullptr) {
+            lv_obj_set_hidden(hazard_icon_, true);
+        }
+        hazard_layout_on_ = false;
+        return;
+    }
+
+    // Measure both lines so the glyph and the text are centred as one group.
+    // Without this the alert would sit off-centre whenever the distance grows
+    // a digit.
+    lv_point_t summary_size{};
+    lv_point_t status_size{};
+    lv_text_get_size(&summary_size, summary, &lv_font_montserrat_20, 0, 0,
+                     LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&status_size, status, &lv_font_montserrat_14, 0, 0,
+                     LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const int text_w = std::max(summary_size.x, status_size.x);
+    const int group = kHazardGlyphW + kHazardIconGap + text_w;
+    // A group wider than the pill falls back to the left padding, and the
+    // labels' long mode clips it with dots rather than drawing outside.
+    const int left = std::max(kPillPadding, (bottom_w_ - group) / 2);
+    const int text_x = left + kHazardGlyphW + kHazardIconGap;
+    const int width = std::max(1, bottom_w_ - kPillPadding - text_x);
+
+    if (hazard_icon_ != nullptr) {
+        // The camera starts one pixel into the square buffer.
+        lv_obj_set_pos(hazard_icon_, left - 1, kHazardIconY);
+        lv_obj_set_hidden(hazard_icon_, false);
+    }
+    lv_obj_set_pos(summary_, text_x, 8);
+    lv_obj_set_width(summary_, width);
+    lv_obj_set_style_text_align(summary_, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_pos(status_, text_x, 36);
+    lv_obj_set_width(status_, width);
+    lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    hazard_layout_on_ = true;
+}
+
 void NavFace::set_position(const geo::PointE7 & position, double bearing_deg,
                            bool valid)
 {
@@ -915,11 +1066,21 @@ void NavFace::update_hud(const nav::Model & model)
     // route, amber for a hazard. Only touch the colour when the look changes,
     // because a style write invalidates the label.
     const uint32_t status_colour =
-        hazard_on ? 0xFFB020u : (off_route ? 0xFF6B35u : 0x9AA4B8u);
+        hazard_on ? kHazardAmber : (off_route ? 0xFF6B35u : 0x9AA4B8u);
     if (status_colour != status_colour_) {
         lv_obj_set_style_text_color(status_, lv_color_hex(status_colour),
                                     LV_PART_MAIN);
         status_colour_ = status_colour;
+    }
+
+    // The glyph and the two labels move as one group, so the layout is rebuilt
+    // only when the alert itself changes.
+    if (hazard_on != hazard_layout_on_ ||
+        (hazard_on && (hazard.distance_m != hazard_layout_distance_ ||
+                       hazard.speed_limit_kmh != hazard_layout_limit_))) {
+        apply_hazard_layout(hazard_on, line, status_text);
+        hazard_layout_distance_ = hazard.distance_m;
+        hazard_layout_limit_ = hazard.speed_limit_kmh;
     }
 }
 

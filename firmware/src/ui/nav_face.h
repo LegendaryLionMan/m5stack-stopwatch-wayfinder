@@ -96,6 +96,11 @@ private:
     void layout_map();
     void draw_marker_bitmap();
     void set_maneuver_icon(uint8_t maneuver);
+    /// Rasterise the hazard camera glyph once; it never changes.
+    void draw_hazard_bitmap();
+    /// Lay the bottom pill out for a hazard — glyph plus two left-aligned
+    /// labels, centred as one group — or restore the default centred labels.
+    void apply_hazard_layout(bool on, const char * summary, const char * status);
     void update_marker_position();
     void hide_marker();
     /// The widest centred pill that fits inside the round panel when its top
@@ -112,6 +117,7 @@ private:
     lv_obj_t * instruction_ = nullptr;
     lv_obj_t * summary_ = nullptr;  // remaining distance and ETA
     lv_obj_t * status_ = nullptr;
+    lv_obj_t * hazard_icon_ = nullptr;  // lv_image holding the camera glyph
 
     MapBuffer base_;     // the pristine decoded basemap
     MapBuffer composite_;  // basemap + the route drawn by the watch
@@ -125,10 +131,19 @@ private:
 
     uint32_t * marker_bitmap_ = nullptr;
     uint32_t * icon_bitmap_ = nullptr;
+    uint32_t * hazard_bitmap_ = nullptr;
     /// The manoeuvre currently drawn into icon_bitmap_, so it is only
     /// rasterised when it changes.
     int icon_maneuver_ = -1;
     static constexpr int kMarkerSize = 24;
+    /// The bottom pill's width, kept so the hazard layout can centre the glyph
+    /// and the two labels inside it.
+    int bottom_w_ = 0;
+    /// The hazard the bottom pill is currently laid out for, so the layout is
+    /// only rebuilt when the alert changes.
+    bool hazard_layout_on_ = false;
+    uint16_t hazard_layout_distance_ = 0;
+    uint8_t hazard_layout_limit_ = 0;
     /// The usable radius of the round panel, read from the display at
     /// create() time. Every HUD element is laid out inside it.
     int panel_r_ = 0;

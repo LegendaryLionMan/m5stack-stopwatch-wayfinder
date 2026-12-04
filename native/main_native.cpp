@@ -117,6 +117,30 @@ void draw_maneuver(render::Framebuffer & fb, int cx, int cy, uint8_t code,
     }
 }
 
+/// A speed-camera glyph for the hazard pill.
+///
+/// Mirrors `draw_camera_argb` in firmware/src/ui/nav_face.cpp: 30x20 body with
+/// the corners cut, an 11x4 viewfinder bump, and a lens at the centre. The
+/// firmware rasterises the same shape into an ARGB8888 buffer, so no asset
+/// file is added on either side.
+void draw_camera_glyph(render::Framebuffer & fb, int cx, int cy, uint16_t colour)
+{
+    const int w = 30;
+    const int h = 20;
+    const int x = cx - w / 2;
+    const int y = cy - h / 2;
+    // Body: a rectangle with the corners cut off.
+    fb.fill_rect(x, y + 2, w, h - 4, colour);
+    fb.fill_rect(x + 2, y, w - 4, h, colour);
+    // The viewfinder bump on top.
+    fb.fill_rect(x + 8, y - 4, 11, 5, colour);
+    // The lens: a hole in the pill colour with a ring and a pupil.
+    fb.fill_circle(cx, cy, 7, kPanelBg);
+    fb.stroke_circle(cx, cy, 7, colour);
+    fb.stroke_circle(cx, cy, 6, colour);
+    fb.fill_circle(cx, cy, 3, colour);
+}
+
 /// Draw the position marker: a ringed dot with a heading arrow.
 void draw_marker(render::Framebuffer & fb, int cx, int cy, double bearing_deg,
                  bool valid)
@@ -146,6 +170,12 @@ constexpr int kTopPillHeight = 92;
 constexpr int kBottomPillHeight = 66;
 constexpr int kPillMaxWidth = 300;
 constexpr int kPillMargin = 8;
+/// The pill's inner padding, mirrored from nav_face.cpp.
+constexpr int kPillPadding = 14;
+/// The hazard glyph column and the gap to the text beside it, mirrored from
+/// nav_face.cpp.
+constexpr int kHazardGlyphW = 30;
+constexpr int kHazardGap = 10;
 
 /// The widest centred pill that fits inside the round panel when its top edge
 /// is at `top`; zero when that band is outside the disc altogether.
@@ -640,7 +670,6 @@ int main(int argc, char ** argv)
                 char alert[48];
                 std::snprintf(alert, sizeof(alert), "CAMERA %u m",
                               static_cast<unsigned>(hz.distance_m));
-                fb.draw_text_centred(kPanel / 2, bottom_y + 10, alert, kText, 2);
                 char limit[32];
                 if (hz.speed_limit_kmh > 0) {
                     std::snprintf(limit, sizeof(limit), "LIMIT %u km/h",
@@ -648,7 +677,21 @@ int main(int argc, char ** argv)
                 } else {
                     std::snprintf(limit, sizeof(limit), "SPEED CAMERA");
                 }
-                fb.draw_text_centred(kPanel / 2, bottom_y + 40, limit, kHazard, 1);
+                // The glyph and the two lines are centred as one group, the
+                // same way nav_face.cpp lays them out: a group wider than the
+                // pill falls back to the left padding.
+                const int bottom_w = pill_width(bottom_y, kBottomPillHeight);
+                const int pill_left = kPanel / 2 - bottom_w / 2;
+                const int text_w = std::max(render::text_width(alert, 2),
+                                            render::text_width(limit, 1));
+                const int group = kHazardGlyphW + kHazardGap + text_w;
+                const int left =
+                    pill_left + std::max(kPillPadding, (bottom_w - group) / 2);
+                const int text_x = left + kHazardGlyphW + kHazardGap;
+                draw_camera_glyph(fb, left + kHazardGlyphW / 2, bottom_y + 29,
+                                  kHazard);
+                fb.draw_text(text_x, bottom_y + 10, alert, kText, 2);
+                fb.draw_text(text_x, bottom_y + 40, limit, kHazard, 1);
             } else {
                 char line1[96];
                 std::snprintf(line1, sizeof(line1), "%s  -  %s",

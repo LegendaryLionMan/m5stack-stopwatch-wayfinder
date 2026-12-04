@@ -74,8 +74,14 @@ next to the two existing Google clients and using the same `HttpURLConnection` s
   label while `kind != TPATH_HAZARD_NONE`, in amber, and restores the
   summary/status line when it clears. It uses the existing `pill_width()` so the
   pill stays inside the disc, and draws nothing when `hud_enabled_` is false.
-- No glyph: the pill is chord-limited and the two existing labels carry the
-  whole alert, so no new asset and no ARGB8888 raster is added.
+- A camera glyph sits to the left of those two labels, and the glyph plus the
+  text are centred as one group: both lines are measured with
+  `lv_text_get_size` so the alert stays centred when the distance grows a digit.
+  A group wider than the pill falls back to the left padding and the labels'
+  long mode clips it with dots rather than drawing outside the disc.
+- The glyph is rasterised into an ARGB8888 buffer the way the manoeuvre badge
+  already is, so no new asset is added, and it is built once at `create()` — it
+  never changes.
 
 ## Simulator and tests
 
