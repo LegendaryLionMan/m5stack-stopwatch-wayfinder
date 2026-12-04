@@ -65,7 +65,7 @@ def wait_for_port(port: int, log_path: Path, timeout: float = 20.0) -> None:
 
 
 def run_scenario(name: str, out_dir: Path, duration_ms: int,
-                 off_route: bool) -> tuple[list[dict], list[str]]:
+                 off_route: bool, hazard: bool = False) -> tuple[list[dict], list[str]]:
     """Run one session and return its states and any failures."""
     out_dir.mkdir(parents=True, exist_ok=True)
     port = free_port()
@@ -77,6 +77,12 @@ def run_scenario(name: str, out_dir: Path, duration_ms: int,
         phone_cmd += ["--off-route-after-ms", "3000",
                       "--off-route-offset-m", "150"]
 
+    sim_cmd = [str(SIM), "--host", "127.0.0.1", "--port", str(port),
+               "--out-dir", str(out_dir), "--duration-ms", str(duration_ms),
+               "--png-interval-ms", "500"]
+    if hazard:
+        sim_cmd += ["--hazard-after-ms", "6000"]
+
     phone_log = out_dir / "phone.log"
     with phone_log.open("w") as log:
         phone = subprocess.Popen(phone_cmd, stdout=log,
@@ -84,9 +90,7 @@ def run_scenario(name: str, out_dir: Path, duration_ms: int,
         try:
             wait_for_port(port, phone_log)
             sim = subprocess.run(
-                [str(SIM), "--host", "127.0.0.1", "--port", str(port),
-                 "--out-dir", str(out_dir), "--duration-ms", str(duration_ms),
-                 "--png-interval-ms", "500"],
+                sim_cmd,
                 capture_output=True, text=True, cwd=str(ROOT),
                 timeout=duration_ms / 1000 + 60,
             )
@@ -112,6 +116,8 @@ def run_scenario(name: str, out_dir: Path, duration_ms: int,
         failures.append("the watch never reported BASEMAP_LOADING")
     if off_route and "DEGRADED" not in names:
         failures.append("the watch never reported DEGRADED while off route")
+    if hazard and "HAZARD injected" not in (sim.stdout or ""):
+        failures.append("the hazard frame was never injected")
 
     nav = [s for s in states if s["state"] == "NAVIGATING"]
     if nav:
@@ -134,6 +140,8 @@ def run_scenario(name: str, out_dir: Path, duration_ms: int,
 
     print(f"--- {name} ---")
     print(f"  states: {' -> '.join(dict.fromkeys(names))}")
+    if hazard:
+        print("  hazard: one speed-camera frame injected 6 s into the run")
     if nav:
         print(f"  navigating: {len(nav)} ticks, "
               f"remaining {nav[0]['remaining']} m -> {nav[-1]['remaining']} m, "
@@ -153,6 +161,8 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, default=ROOT / "out" / "demo")
     parser.add_argument("--duration-ms", type=int, default=20000)
     parser.add_argument("--off-route", action="store_true")
+    parser.add_argument("--hazard", action="store_true",
+                        help="inject one speed-camera HAZARD frame 6 s into the run")
     args = parser.parse_args()
 
     if not SIM.exists():
@@ -165,7 +175,8 @@ def main() -> int:
         if off_route and not args.off_route:
             continue
         states, failures = run_scenario(name, args.out_dir / name,
-                                        args.duration_ms, off_route)
+                                        args.duration_ms, off_route,
+                                        args.hazard)
         all_failures.extend(failures)
         for failure in failures:
             print(f"  FAIL {failure}")

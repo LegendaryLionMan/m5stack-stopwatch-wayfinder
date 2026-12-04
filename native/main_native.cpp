@@ -36,6 +36,8 @@ constexpr uint16_t kMarkerFill = 0xFFFF;
 constexpr uint16_t kText = 0xFFFF;
 constexpr uint16_t kTextDim = render::rgb565(0x9A, 0xA4, 0xB8);
 constexpr uint16_t kWarn = render::rgb565(0xFF, 0x6B, 0x35);
+/// The hazard amber, mirroring the status colour in nav_face.cpp.
+constexpr uint16_t kHazard = render::rgb565(0xFF, 0xB0, 0x20);
 constexpr uint16_t kPanelBg = render::rgb565(0x14, 0x16, 0x1E);
 constexpr uint16_t kPanelEdge = render::rgb565(0x2C, 0x31, 0x3F);
 
@@ -56,6 +58,8 @@ struct Options {
     int png_interval_ms = 400;
     int duration_ms = 20000;
     bool quiet = false;
+    /// Inject one HAZARD frame this many milliseconds into the run (0 = off).
+    int hazard_after_ms = 0;
 };
 
 uint32_t now_ms()
@@ -214,10 +218,13 @@ int main(int argc, char ** argv)
             next(&opt.duration_ms);
         } else if (a == "--quiet") {
             opt.quiet = true;
+        } else if (a == "--hazard-after-ms") {
+            next(&opt.hazard_after_ms);
         } else if (a == "--help" || a == "-h") {
             std::printf(
                 "usage: watch_sim [--host H] [--port P] [--out-dir DIR]\n"
-                "                  [--png-interval-ms MS] [--duration-ms MS] [--quiet]\n");
+                "                  [--png-interval-ms MS] [--duration-ms MS]\n"
+                "                  [--hazard-after-ms MS] [--quiet]\n");
             return 0;
         }
     }
@@ -276,6 +283,7 @@ int main(int argc, char ** argv)
     uint32_t last_state_print = 0;
     const char * last_state_name_ = nullptr;
     int png_index = 0;
+    bool hazard_sent = false;
 
     while (now_ms() - start < static_cast<uint32_t>(opt.duration_ms)) {
         uint8_t buf[4096];
@@ -419,6 +427,18 @@ int main(int argc, char ** argv)
                     std::fflush(stdout);
                 }
             }
+        }
+
+        // The demo has no real phone behind it, so the hazard frame is
+        // injected here. It goes through the same on_frame() path a real
+        // HAZARD would take.
+        if (!hazard_sent && opt.hazard_after_ms > 0 &&
+            now_ms() - start >= static_cast<uint32_t>(opt.hazard_after_ms)) {
+            hazard_sent = true;
+            model.on_frame(tpath::make_hazard(TPATH_HAZARD_SPEED_CAMERA, 50, 250,
+                                              385050000, -122200000));
+            std::printf("watch_sim: HAZARD injected (speed camera, 250 m, 50 km/h)\n");
+            std::fflush(stdout);
         }
 
         const uint32_t t = now_ms();
@@ -610,22 +630,39 @@ int main(int argc, char ** argv)
                                      kTextDim, 2);
             }
 
-            // Lower pill: what is left, the ETA and the link state.
+            // Lower pill: what is left, the ETA and the link state. A hazard
+            // takes the whole pill, exactly as nav_face.cpp does it.
             const int bottom_y =
                 kPanel / 2 + kPanelRadius - kPillInset - kBottomPillHeight;
             draw_pill(fb, bottom_y, kBottomPillHeight);
-            char line1[96];
-            std::snprintf(line1, sizeof(line1), "%s  -  %s",
-                          geo::format_distance_m(model.remaining_m()).c_str(),
-                          geo::format_duration_s(model.eta_s()).c_str());
-            fb.draw_text_centred(kPanel / 2, bottom_y + 10, line1, kText, 2);
-            if (model.off_route(60.0)) {
-                fb.draw_text_centred(kPanel / 2, bottom_y + 40, "OFF ROUTE",
-                                     kWarn, 1);
+            const tpath::Hazard & hz = model.hazard();
+            if (hz.kind != TPATH_HAZARD_NONE) {
+                char alert[48];
+                std::snprintf(alert, sizeof(alert), "CAMERA %u m",
+                              static_cast<unsigned>(hz.distance_m));
+                fb.draw_text_centred(kPanel / 2, bottom_y + 10, alert, kText, 2);
+                char limit[32];
+                if (hz.speed_limit_kmh > 0) {
+                    std::snprintf(limit, sizeof(limit), "LIMIT %u km/h",
+                                  static_cast<unsigned>(hz.speed_limit_kmh));
+                } else {
+                    std::snprintf(limit, sizeof(limit), "SPEED CAMERA");
+                }
+                fb.draw_text_centred(kPanel / 2, bottom_y + 40, limit, kHazard, 1);
             } else {
-                fb.draw_text_centred(kPanel / 2, bottom_y + 40,
-                                     nav::state_name(model.state()), kTextDim,
-                                     1);
+                char line1[96];
+                std::snprintf(line1, sizeof(line1), "%s  -  %s",
+                              geo::format_distance_m(model.remaining_m()).c_str(),
+                              geo::format_duration_s(model.eta_s()).c_str());
+                fb.draw_text_centred(kPanel / 2, bottom_y + 10, line1, kText, 2);
+                if (model.off_route(60.0)) {
+                    fb.draw_text_centred(kPanel / 2, bottom_y + 40, "OFF ROUTE",
+                                         kWarn, 1);
+                } else {
+                    fb.draw_text_centred(kPanel / 2, bottom_y + 40,
+                                         nav::state_name(model.state()), kTextDim,
+                                         1);
+                }
             }
 
             if (model.state() == nav::State::Degraded) {
