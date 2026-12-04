@@ -65,6 +65,7 @@ MSG_FIX = 0x13
 MSG_BASEMAP_BEGIN = 0x14
 MSG_BASEMAP_CHUNK = 0x15
 MSG_BASEMAP_END = 0x16
+MSG_HAZARD = 0x17
 MSG_HELLO_ACK = 0x80
 MSG_ROUTE_READY = 0x81
 MSG_BASEMAP_READY = 0x82
@@ -86,6 +87,10 @@ ROUTE_NO_BASEMAP = 0x08
 FIX_VALID = 0x01
 FIX_HAS_BEARING = 0x02
 FIX_IS_MOVING = 0x04
+
+# hazard kinds
+HAZARD_NONE = 0x00
+HAZARD_SPEED_CAMERA = 0x01
 
 # step flags
 STEP_HAS_TEXT = 0x01
@@ -130,6 +135,18 @@ def crc16_ccitt_false(data: bytes) -> int:
         for _ in range(8):
             crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
     return crc
+
+
+def hazard_payload(kind: int, speed_limit_kmh: int, distance_m: int,
+                   lat: float, lon: float) -> bytes:
+    """The 12-byte HAZARD payload of include/trip_path_protocol.h.
+
+    kind u8, speed_limit_kmh u8, distance_m u16, lat_e7 i32, lon_e7 i32 — packed,
+    little-endian, exactly what tpath_hazard_t is on the wire.
+    """
+    return struct.pack("<BBHii", kind & 0xFF, speed_limit_kmh & 0xFF,
+                       max(0, min(0xFFFF, int(distance_m))),
+                       int(lat * 1e7), int(lon * 1e7))
 
 
 def encode_polyline(points: list[tuple[float, float]]) -> str:

@@ -16,6 +16,10 @@ and reports every frame the watch sends back.
 
     python tools/ble_smoke_test.py --duration 30
 
+With --hazard it also plays the phone's hazard policy: one speed-camera
+HAZARD frame, a re-send whenever the distance has moved by 25 m or more, and
+a kind=0 frame that clears the alert once the camera is behind the driver.
+
 Needs bleak (pip install bleak) and, for the basemap, Pillow.
 """
 
@@ -36,6 +40,8 @@ from fake_phone import (  # noqa: E402
     FIX_HAS_BEARING,
     FIX_IS_MOVING,
     FIX_VALID,
+    HAZARD_NONE,
+    HAZARD_SPEED_CAMERA,
     HEADER,
     MAGIC,
     MAX_CHUNK,
@@ -48,6 +54,7 @@ from fake_phone import (  # noqa: E402
     MSG_CREDIT,
     MSG_ERROR,
     MSG_FIX,
+    MSG_HAZARD,
     MSG_HELLO,
     MSG_HELLO_ACK,
     MSG_PING,
@@ -69,6 +76,7 @@ from fake_phone import (  # noqa: E402
     Phone,
     SyntheticProvider,
     crc16_ccitt_false,
+    hazard_payload,
 )
 
 SERVICE_UUID = "9C7A0001-1E4D-4B8A-9F35-6C0E2A8D5B71"
@@ -90,6 +98,7 @@ FRAME_NAMES = {
     MSG_BASEMAP_BEGIN: "BASEMAP_BEGIN",
     MSG_BASEMAP_CHUNK: "BASEMAP_CHUNK",
     MSG_BASEMAP_END: "BASEMAP_END",
+    MSG_HAZARD: "HAZARD",
     MSG_HELLO_ACK: "HELLO_ACK",
     MSG_ROUTE_READY: "ROUTE_READY",
     MSG_BASEMAP_READY: "BASEMAP_READY",
@@ -152,6 +161,8 @@ class BlePhone:
         self.route_ready = False
         self.basemap_ready = False
         self.states: list[str] = []
+        self.hazards_sent = 0
+        self.hazard_cleared = False
 
     # -- logging ---------------------------------------------------------
 
@@ -235,7 +246,18 @@ class BlePhone:
 
     # -- the session -----------------------------------------------------
 
-    async def run(self, provider, duration: float) -> None:
+    async def send_hazard(self, kind: int, limit_kmh: int, distance_m: float,
+                          route, along: float) -> None:
+        """One HAZARD frame; the camera sits `distance_m` further along the route."""
+        target = min(route.length_m(), along + distance_m)
+        (lat, lon), _ = route.point_at(target)
+        await self.send(MSG_HAZARD,
+                        hazard_payload(kind, limit_kmh, int(distance_m), lat, lon))
+        self.hazards_sent += 1
+        self.log(f"HAZARD kind={kind} limit={limit_kmh} km/h "
+                 f"distance={int(distance_m)} m at {lat:.6f},{lon:.6f}")
+
+    async def run(self, provider, duration: float, hazard: dict | None = None) -> None:
         # 1. the handshake
         name = b"wayfinder-pc"
         payload = struct.pack("<BBHIHB", VERSION, 0x0F, 0x0100, 0x1F,
@@ -305,6 +327,9 @@ class BlePhone:
         along = 0.0
         deadline = time.monotonic() + duration
         tick = 0
+        hazard_active = False
+        hazard_distance = 0.0
+        hazard_sent_at = 0.0
         while time.monotonic() < deadline:
             point, brg = route.point_at(along)
             await self.send(MSG_FIX,
@@ -315,6 +340,33 @@ class BlePhone:
             tick += 1
             if tick == 1 or tick % 5 == 0:
                 self.log(f"fix {tick} sent at {point[0]:.6f},{point[1]:.6f}")
+
+            # The phone's hazard policy, played by hand: alert once, re-send
+            # when the distance has moved by 25 m or more, clear when the
+            # camera is behind the driver. The driver covers 12 m per tick.
+            if hazard is not None and tick >= hazard["after"]:
+                if not hazard_active:
+                    hazard_active = True
+                    hazard_distance = float(hazard["distance"])
+                    hazard_sent_at = hazard_distance
+                    await self.send_hazard(HAZARD_SPEED_CAMERA, hazard["limit"],
+                                           hazard_distance, route, along)
+                else:
+                    hazard_distance = max(0.0, hazard_distance - 12.0)
+                    if hazard_distance <= 0.0:
+                        await self.send(MSG_HAZARD,
+                                        hazard_payload(HAZARD_NONE, 0, 0,
+                                                       point[0], point[1]))
+                        self.hazards_sent += 1
+                        self.hazard_cleared = True
+                        hazard_active = False
+                        self.log("HAZARD cleared (kind=0)")
+                    elif hazard_sent_at - hazard_distance >= 25.0:
+                        hazard_sent_at = hazard_distance
+                        await self.send_hazard(HAZARD_SPEED_CAMERA,
+                                               hazard["limit"], hazard_distance,
+                                               route, along)
+
             along = (along + 12.0) % max(1.0, route.length_m())
             await asyncio.sleep(1.0)
 
@@ -345,6 +397,11 @@ async def amain(args) -> int:
     print(f"[ble] found {device.name} ({device.address})", flush=True)
 
     provider = SyntheticProvider()
+    hazard = None
+    if args.hazard:
+        hazard = {"after": args.hazard_after,
+                  "distance": args.hazard_distance,
+                  "limit": args.hazard_limit}
     async with BleakClient(device) as client:
         phone = BlePhone(client)
         await client.start_notify(EVENT_UUID, phone.on_notify)
@@ -361,7 +418,7 @@ async def amain(args) -> int:
                   flush=True)
 
         try:
-            await phone.run(provider, args.duration)
+            await phone.run(provider, args.duration, hazard)
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001
@@ -402,6 +459,12 @@ async def amain(args) -> int:
               f"{', '.join(sorted(set(phone.states))) or 'none'}")
         if "NAVIGATING" not in phone.states:
             print("  WARN  the watch never reached the NAVIGATING state")
+        if args.hazard:
+            print(f"  INFO  {phone.hazards_sent} hazard frame(s) sent; "
+                  f"alert cleared: {phone.hazard_cleared}")
+            if not phone.hazard_cleared:
+                print("  WARN  the run ended before the camera was passed, so the "
+                      "alert was never cleared")
         return 0 if ok else 1
 
 
@@ -410,6 +473,14 @@ def main() -> int:
     parser.add_argument("--duration", type=float, default=20.0,
                         help="how long to stream the fixes, in seconds")
     parser.add_argument("--scan-timeout", type=float, default=12.0)
+    parser.add_argument("--hazard", action="store_true",
+                        help="play the phone's speed-camera policy during the run")
+    parser.add_argument("--hazard-after", type=int, default=3,
+                        help="the fix tick at which the first alert is sent")
+    parser.add_argument("--hazard-distance", type=int, default=120,
+                        help="how far ahead the camera is when the alert starts, in m")
+    parser.add_argument("--hazard-limit", type=int, default=50,
+                        help="the camera's speed limit in km/h; 0 for unknown")
     args = parser.parse_args()
     try:
         return asyncio.run(amain(args))

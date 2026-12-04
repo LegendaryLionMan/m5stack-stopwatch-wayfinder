@@ -8,6 +8,28 @@ session you are in is rooted there.
 **The phone half of the link is built, checked and ready to run. The session
 itself still needs the phone plugged back in.**
 
+## Latest: the hazard path now runs on the real watch (2026-12-04)
+
+The integrated image was flashed and driven over real BLE from the host. The
+watch answered the handshake, decoded the route and the basemap, reached
+`NAVIGATING`, and logged the whole hazard lifecycle — `kind=1` at 120, 84, 48
+and 12 m, then `kind=0` — plus the geometry of the pill it laid out
+(`[nav] hazard pill laid out: glyph x=25 text x=65 text w=147 pill w=238`).
+
+**Do not put work back on the BLE callback.** The Bluedroid task that calls the
+GATT callbacks had **72 bytes** of stack left while frames were parsed, logged
+and notified there, and one session in three died on a stack canary and
+rebooted the watch ([WAY-BUG-002](03.%20Testing/BUG_REPORT.md#way-bug-002)).
+`NavApp::on_ble_frame` now only queues the frame and `drain_pending()` does the
+work in `on_tick()` on the main task; the same measurement reports 768 bytes
+and three consecutive sessions passed. New host tools: `--hazard` on
+`tools/ble_smoke_test.py` and `tools/serial_log.py` (a pyserial reader, because
+`pio device monitor` needs a TTY).
+
+Still open from this run: the phone session (`tools/phone_session.py`), and a
+photograph of the panel — the host cannot capture the display, so the pill's
+appearance is still only checked in the simulator.
+
 ## This session: a full review, and the fixes that came out of it
 
 The project had no version control. It has one now, and the review started
@@ -134,17 +156,19 @@ reason/battery/rssi/uptime. **A null intent on a system restart never called
 
 **Not verified at all**
 
-- The firmware has not been rebuilt or flashed since these changes. The two
-  things the new image descriptors depend on were checked against the real
-  library in `.pio/libdeps/m5stack-stopwatch/lvgl`: `LV_COLOR_FORMAT_ARGB8888`
+- The firmware has not been rebuilt or flashed since these changes. **Superseded:**
+  the current image is built and flashed, and the two things the new image
+  descriptors depend on were checked against the real library in
+  `.pio/libdeps/m5stack-stopwatch/lvgl`: `LV_COLOR_FORMAT_ARGB8888`
   is `0x10` there, matching the stub, and `LV_DRAW_BUF_STRIDE_ALIGN` defaults
-  to 1, so `stride = width * 4` is right. The flash itself is still unproven.
+  to 1, so `stride = width * 4` is right.
 - The nav face's pixels on the real panel (LVGL compositing, the Montserrat
   fonts, the disc clipping) have never been photographed.
 - The phone→watch session still has not run.
 - The hazard alert has never run on the watch: it has only been rendered by the
-  desktop simulator. The Overpass fetch, the route projection and the frame
-  timing have never run on the phone either. `OsmSpeedCameraClient`,
+  desktop simulator. **Superseded:** the host-driven hazard path now runs on the
+  flashed watch (see "Latest" above). The Overpass fetch, the route projection
+  and the frame timing have still never run on the phone. `OsmSpeedCameraClient`,
   `RouteProjection` and `HazardTracker` have no automated test — they are only
   compiled by the APK build, while `verify.sh` checks the HAZARD codec.
 - BLE throughput and battery life during a session are unmeasured.

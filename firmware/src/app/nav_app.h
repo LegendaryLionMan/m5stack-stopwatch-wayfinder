@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "app/watch_app.h"
@@ -51,8 +52,15 @@ public:
     bool take_decode_request();
 
 private:
+    /// Called by the BLE stack on its own task: hand the frame over, nothing
+    /// else. See drain_pending() for why.
     void on_ble_frame(const tpath::Frame & frame);
+    /// Called by the BLE stack on its own task: record the event only.
     void on_ble_event(hw::BleEvent event);
+    /// The real frame handling, on the main task.
+    void process_frame(const tpath::Frame & frame);
+    /// Apply the queued link events and frames. Runs in on_tick().
+    void drain_pending();
     void handle_basemap_begin(const tpath::Frame & frame);
     void handle_basemap_chunk(const tpath::Frame & frame);
     void handle_basemap_end(const tpath::Frame & frame);
@@ -109,6 +117,14 @@ private:
     uint32_t route_decode_start_ms_ = 0;
     uint32_t route_decode_ms_ = 0;
     uint32_t basemap_decode_ms_ = 0;
+
+    /// Frames and link events handed over by the BLE task, processed in
+    /// on_tick(). The BLE stack calls us from a task whose stack was measured
+    /// at 72 bytes of headroom, so nothing else happens on that task.
+    std::mutex pending_lock_;
+    std::vector<tpath::Frame> pending_frames_;
+    volatile bool pending_connected_ = false;
+    volatile bool pending_disconnected_ = false;
 };
 
 }  // namespace watch

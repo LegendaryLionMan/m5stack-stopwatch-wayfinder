@@ -113,6 +113,12 @@ void NavApp::on_start(const AppContext & ctx)
 void NavApp::on_exit()
 {
     release_radio();
+    {
+        std::lock_guard<std::mutex> guard(pending_lock_);
+        pending_frames_.clear();
+    }
+    pending_connected_ = false;
+    pending_disconnected_ = false;
     face_.set_visible(false);
     s_session_active = false;
     started_ = false;
@@ -141,12 +147,14 @@ void NavApp::on_wake()
 
 void NavApp::on_ble_event(hw::BleEvent event)
 {
+    // The BLE stack calls this from its own task, which has almost no stack
+    // left (72 bytes were measured). Record the event; on_tick() acts on it.
     switch (event) {
     case hw::BleEvent::Connected:
-        model_.clear_route();
+        pending_connected_ = true;
         break;
     case hw::BleEvent::Disconnected:
-        model_.enter_sleep();
+        pending_disconnected_ = true;
         break;
     default:
         break;
@@ -154,6 +162,43 @@ void NavApp::on_ble_event(hw::BleEvent event)
 }
 
 void NavApp::on_ble_frame(const tpath::Frame & frame)
+{
+    // Hand the frame over and return. Parsing, logging and notifying all used
+    // to happen here, on the BLE stack's task: the measured headroom was 72
+    // bytes and a session died on a stack canary. on_tick() does the work on
+    // the main task instead, where there is room.
+    {
+        std::lock_guard<std::mutex> guard(pending_lock_);
+        pending_frames_.push_back(frame);
+    }
+}
+
+void NavApp::drain_pending()
+{
+    if (pending_connected_) {
+        pending_connected_ = false;
+        model_.clear_route();
+    }
+    if (pending_disconnected_) {
+        pending_disconnected_ = false;
+        // Anything that was still queued belongs to a link that is gone.
+        std::lock_guard<std::mutex> guard(pending_lock_);
+        pending_frames_.clear();
+        model_.enter_sleep();
+        return;
+    }
+
+    std::vector<tpath::Frame> frames;
+    {
+        std::lock_guard<std::mutex> guard(pending_lock_);
+        frames.swap(pending_frames_);
+    }
+    for (const tpath::Frame & frame : frames) {
+        process_frame(frame);
+    }
+}
+
+void NavApp::process_frame(const tpath::Frame & frame)
 {
     // Sequence bookkeeping for the cumulative ACK.
     if (have_ack_) {
@@ -175,6 +220,21 @@ void NavApp::on_ble_frame(const tpath::Frame & frame)
     }
 
     model_.on_frame(frame);
+
+    // A hazard is the one frame whose effect is invisible from the host: the
+    // phone gets no acknowledgement and the watch sends nothing back. Log it
+    // so a real-hardware run can prove the alert reached the panel.
+    if (frame.type == TPATH_MSG_HAZARD) {
+        tpath::Hazard hazard;
+        if (tpath::parse_hazard(frame, hazard)) {
+            Serial.printf("[nav] hazard kind=%u limit=%u km/h distance=%u m\n",
+                          static_cast<unsigned>(hazard.kind),
+                          static_cast<unsigned>(hazard.speed_limit_kmh),
+                          static_cast<unsigned>(hazard.distance_m));
+        } else {
+            Serial.println("[nav] a hazard frame could not be parsed");
+        }
+    }
 
     if (model_.take_hello_event()) {
         send_hello_ack();
@@ -523,6 +583,8 @@ void NavApp::on_tick(const AppContext & ctx)
         return;
     }
     service_decode();
+    // Everything the phone sent arrives here, on the main task.
+    drain_pending();
 
     model_.tick(ctx.now_ms);
 

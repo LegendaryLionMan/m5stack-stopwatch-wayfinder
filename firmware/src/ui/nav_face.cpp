@@ -885,6 +885,7 @@ void NavFace::apply_hazard_layout(bool on, const char * summary,
             lv_obj_set_hidden(hazard_icon_, true);
         }
         hazard_layout_on_ = false;
+        Serial.println("[nav] hazard pill cleared");
         return;
     }
 
@@ -917,6 +918,11 @@ void NavFace::apply_hazard_layout(bool on, const char * summary,
     lv_obj_set_width(status_, width);
     lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     hazard_layout_on_ = true;
+    // The host cannot see the panel, so say that the alert really reached the
+    // screen, with the geometry it was laid out with.
+    Serial.printf("[nav] hazard pill laid out: glyph x=%d text x=%d text w=%d "
+                  "pill w=%d\n",
+                  left, text_x, text_w, bottom_w_);
 }
 
 void NavFace::set_position(const geo::PointE7 & position, double bearing_deg,
