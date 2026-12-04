@@ -1,0 +1,9 @@
+# The sources are LF and several of them (verify.sh, firmware/check_syntax.sh,
+# firmware/sync_base_firmware.sh, the Gradle wrapper) are executed by MSYS2 /
+# Git Bash, where a CRLF line ending is a syntax error. Keep LF everywhere.
+* text=auto eol=lf
+
+# Binary payloads: never touched by the text filters.
+*.png binary
+*.jar binary
+*.exe binary

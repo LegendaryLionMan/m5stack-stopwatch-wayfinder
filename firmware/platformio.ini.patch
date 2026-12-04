@@ -1,0 +1,22 @@
+--- a/platformio.ini
++++ b/platformio.ini
+@@ -43,16 +43,19 @@
+     m5stack/M5GFX
+     lvgl/lvgl@^9.2.0
+     bblanchon/ArduinoJson@^7.0.0
+ build_flags =
+     -std=gnu++17
+     -D LV_CONF_INCLUDE_SIMPLE
+     -I include
+     -I include/esp32
+     -I src
++    -I core
+     -D BOARD_HAS_PSRAM
+ build_src_filter =
+     +<*>
+     -<main_native.cpp>
++    +<../core/*.cpp>
++    -<../core/tpath_transport.cpp>
+ build_unflags =
+     -std=gnu++11
+ 

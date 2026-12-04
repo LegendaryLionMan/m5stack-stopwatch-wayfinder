@@ -1,0 +1,130 @@
+// nav_face.h — the LVGL screen that draws the navigation view.
+//
+// Three layers, bottom to top:
+//
+//   1. the map: one RGB565 image holding the decoded basemap with the route
+//      drawn over it by the watch (when the phone did not bake the route in)
+//   2. the marker: a small image that moves every second
+//   3. the HUD: LVGL objects for the next manoeuvre, the distance and the ETA
+//
+// The map image is panned (follow view) or scaled (north-up view) by moving
+// the image offset, so LVGL only ever redraws the visible region.
+//
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "geo.h"
+#include "nav_model.h"
+
+// LVGL 9 declares `typedef struct _lv_obj_t lv_obj_t;`, so the forward
+// declaration has to use the same tagged name. Declaring `struct lv_obj_t;`
+// instead would create a second, incompatible type.
+typedef struct _lv_obj_t lv_obj_t;
+
+namespace watch {
+namespace ui {
+
+/// A PSRAM-backed RGB565 buffer.
+///
+/// The basemap is up to 936x936 pixels: 1.75 MB. The ESP32-S3 has roughly
+/// 250 KB of internal DRAM to spare, so a std::vector is not an option — the
+/// buffer has to live in PSRAM, and whoever frees it has to know that.
+class MapBuffer {
+public:
+    MapBuffer() = default;
+    ~MapBuffer() { reset(); }
+    MapBuffer(const MapBuffer &) = delete;
+    MapBuffer & operator=(const MapBuffer &) = delete;
+
+    /// Take ownership of a PSRAM buffer of `count` RGB565 words.
+    void adopt(uint16_t * pixels, size_t count);
+    /// Allocate a fresh buffer of `count` RGB565 words in PSRAM.
+    bool allocate(size_t count);
+    /// Release the buffer.
+    void reset();
+
+    uint16_t * data() { return pixels_; }
+    const uint16_t * data() const { return pixels_; }
+    size_t size() const { return count_; }
+    bool valid() const { return pixels_ != nullptr; }
+
+private:
+    uint16_t * pixels_ = nullptr;
+    size_t count_ = 0;
+};
+
+class NavFace {
+public:
+    ~NavFace();
+
+    /// Build the screen under `parent`. Returns false when LVGL objects
+    /// cannot be created.
+    bool create(lv_obj_t * parent);
+    /// Tear the screen down and release the buffers.
+    void destroy();
+
+    bool ready() const { return root_ != nullptr; }
+    lv_obj_t * root() const { return root_; }
+    /// True while the screen should be shown instead of the watch face.
+    bool visible() const { return visible_; }
+    void set_visible(bool visible);
+
+    /// The phone delivered a new basemap. `pixels` is RGB565, `w` x `h`, and
+    /// must be a PSRAM buffer of w * h words. The face takes ownership of it:
+    /// on success the caller must not free it, on failure the caller must.
+    bool set_basemap(uint16_t * pixels, int w, int h, const geo::Bounds & bounds);
+    /// The route geometry changed (or arrived). Redraws the map layer.
+    void set_route(const std::vector<geo::PointE7> & route,
+                   const geo::Bounds & bounds, bool geometry_only);
+    /// The position moved.
+    void set_position(const geo::PointE7 & position, double bearing_deg,
+                      bool valid);
+    /// Refresh the HUD from the navigation model.
+    void update_hud(const nav::Model & model);
+    /// TPATH_VIEW_NORTH_UP or TPATH_VIEW_FOLLOW.
+    void set_view_mode(uint8_t mode) { view_mode_ = mode; }
+
+private:
+    void rebuild_map();
+    void layout_map();
+    void draw_marker_bitmap();
+    void update_marker_position();
+
+    lv_obj_t * root_ = nullptr;
+    lv_obj_t * map_ = nullptr;     // lv_image holding the composite buffer
+    lv_obj_t * marker_ = nullptr;  // lv_image holding the marker dot
+    lv_obj_t * hud_top_ = nullptr;
+    lv_obj_t * hud_bottom_ = nullptr;
+    lv_obj_t * icon_ = nullptr;
+    lv_obj_t * distance_ = nullptr;
+    lv_obj_t * instruction_ = nullptr;
+    lv_obj_t * remaining_ = nullptr;
+    lv_obj_t * eta_ = nullptr;
+    lv_obj_t * status_ = nullptr;
+
+    MapBuffer base_;     // the pristine decoded basemap
+    MapBuffer composite_;  // basemap + the route drawn by the watch
+    int map_w_ = 0;
+    int map_h_ = 0;
+    geo::Bounds map_bounds_{};
+    std::vector<geo::PointE7> route_;
+    bool geometry_only_ = false;
+    bool has_basemap_ = false;
+
+    uint16_t * marker_bitmap_ = nullptr;
+    static constexpr int kMarkerSize = 24;
+
+    geo::PointE7 position_{};
+    double bearing_deg_ = 0.0;
+    bool position_valid_ = false;
+    uint8_t view_mode_ = 0;
+    int panel_w_ = 0;
+    int panel_h_ = 0;
+    bool visible_ = false;
+};
+
+}  // namespace ui
+}  // namespace watch

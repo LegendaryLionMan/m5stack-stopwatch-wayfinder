@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navigation session startup sequence</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 48px 32px 56px;
+    background: #f5f5f5; color: #2d3142;
+    font-family: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  .eyebrow {
+    font-family: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 11px; letter-spacing: 0.18em;
+    text-transform: uppercase; color: #7a8399; margin: 0 0 12px;
+  }
+  h1 {
+    font-family: 'Instrument Serif', Georgia, 'Times New Roman', serif; font-weight: 400; font-size: 34px;
+    line-height: 1.15; margin: 0 0 10px; letter-spacing: -0.01em;
+  }
+  .sub { font-size: 15px; line-height: 1.6; color: #4f5d75; margin: 0 0 32px; max-width: 76ch; }
+  figure { margin: 0; }
+  svg { display: block; width: 100%; height: auto; }
+  figcaption {
+    margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(45,49,66,0.12);
+    font-family: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 11px; color: #7a8399; line-height: 1.7;
+  }
+  figcaption b { color: #4f5d75; font-weight: 500; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">TPATH/1 · SESSION STARTUP</p>
+  <h1>Navigation session startup sequence</h1>
+  <p class="sub">From BLE connect to the first navigation frame: eleven messages, one of them carrying the whole map image.</p>
+  <figure>
+<svg viewBox="0 0 820 520" role="img" aria-labelledby="seq-title seq-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="seq-title">Navigation session startup sequence</title>
+  <desc id="seq-desc">The phone opens a BLE link, exchanges the TPATH hello, pushes route geometry and a basemap image, and the watch reports its first navigation state.</desc>
+  <defs>
+    <marker id="arrow-seq" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+    </marker>
+    <marker id="arrow-accent-seq" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/>
+    </marker>
+    <marker id="arrow-open-seq" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polyline points="0 0, 8 3, 0 6" fill="none" stroke="#4f5d75" stroke-width="1.2"/>
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" fill="#f5f5f5"/>
+    <rect x="50" y="40" width="260" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="180" y="64" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="middle">Android companion</text>
+    <text x="180" y="80" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle">GATT central · Routes + Static Maps API</text>
+    <line x1="180" y1="96" x2="180" y2="464" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+    <rect x="510" y="40" width="260" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="640" y="64" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif" text-anchor="middle">StopWatch firmware</text>
+    <text x="640" y="80" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle">BLE peripheral · LVGL renderer</text>
+    <line x1="640" y1="96" x2="640" y2="464" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+    <rect x="176" y="132" width="8" height="348" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+    <rect x="636" y="132" width="8" height="348" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+  <line x1="180" y1="144" x2="640" y2="144" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow-seq)"/>
+    <rect x="315" y="123" width="190" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="132" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">connect · MTU 517 · DLE 251 · 2M PHY</text>
+  <line x1="180" y1="180" x2="640" y2="180" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow-seq)"/>
+    <rect x="375" y="159" width="71" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="168" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">HELLO (CTRL)</text>
+  <line x1="640" y1="216" x2="180" y2="216" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-seq)"/>
+    <rect x="338" y="195" width="145" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="204" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">HELLO_ACK · credit window 8</text>
+  <line x1="180" y1="252" x2="640" y2="252" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow-seq)"/>
+    <rect x="330" y="231" width="160" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="240" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">ROUTE_META + POLYLINE_CHUNK ×N</text>
+  <line x1="640" y1="288" x2="180" y2="288" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-seq)"/>
+    <rect x="333" y="267" width="155" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="276" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">ROUTE_READY · 12 points, 3 ms</text>
+  <line x1="180" y1="324" x2="640" y2="324" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow-seq)"/>
+    <rect x="308" y="303" width="205" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="312" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">BASEMAP_BEGIN + CHUNK ×N + END · ~35 KB</text>
+  <line x1="640" y1="360" x2="180" y2="360" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#arrow-accent-seq)"/>
+    <rect x="330" y="339" width="160" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="348" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">BASEMAP_READY · CRC ok · 41 ms</text>
+  <line x1="180" y1="396" x2="640" y2="396" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow-seq)"/>
+    <rect x="387" y="375" width="46" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="384" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">STEP ×M</text>
+  <line x1="180" y1="432" x2="640" y2="432" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow-seq)"/>
+    <rect x="352" y="411" width="116" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="420" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">FIX @ 1 Hz · 20 bytes</text>
+  <line x1="640" y1="468" x2="180" y2="468" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-seq)"/>
+    <rect x="360" y="447" width="101" height="12" rx="2" fill="#f5f5f5"/><text x="410" y="456" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">STATE · NAVIGATING</text>
+  <text x="32" y="500" fill="#7a8399" font-size="8" font-family="'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace" letter-spacing="0.06em">solid = call · dashed = return</text>
+</svg>
+    <figcaption><b>Solid arrows are calls, dashed arrows are returns.</b> The coral arrow is the moment the map becomes visible. Every frame after this point is 20 bytes.</figcaption>
+  </figure>
+</div>
+</body>
+</html>

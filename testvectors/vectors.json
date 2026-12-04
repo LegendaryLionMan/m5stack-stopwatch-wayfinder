@@ -1,0 +1,443 @@
+{
+  "protocol": "TPATH/1",
+  "generated_from": "include/trip_path_protocol.h",
+  "crc": "CRC-16/CCITT-FALSE",
+  "vectors": [
+    {
+      "name": "HELLO",
+      "direction": "phone->watch",
+      "characteristic": "CTRL",
+      "framed": true,
+      "type_code": 1,
+      "type_name": "TPATH_MSG_HELLO",
+      "payload_len": 21,
+      "expect_payload": 21,
+      "total_len": 29,
+      "notes": "First frame after connect. Watch replies HELLO_ACK.",
+      "fields": {
+        "proto_version": 1,
+        "phone_caps": "0x0F (static_maps|routes_api|osrm_fallback|maps_sdk)",
+        "phone_app_version": "0x0102",
+        "watch_caps": "0x1F (psram|jpeg|rgb565|route_geom|step_icons)",
+        "max_frame_bytes": 512,
+        "name": "TrailPhone"
+      },
+      "hex": "a501010100001500010f02011f00000000020a547261696c50686f6e65"
+    },
+    {
+      "name": "SET_VIEW",
+      "direction": "phone->watch",
+      "characteristic": "CTRL",
+      "framed": true,
+      "type_code": 2,
+      "type_name": "TPATH_MSG_SET_VIEW",
+      "payload_len": 4,
+      "expect_payload": null,
+      "total_len": 12,
+      "notes": "mode 2 = follow (heading-up). zoom is informational.",
+      "fields": {
+        "mode": "FOLLOW",
+        "zoom": 15,
+        "padding_pct": 12
+      },
+      "hex": "a501020001000400020f0c00"
+    },
+    {
+      "name": "SET_OPTIONS",
+      "direction": "phone->watch",
+      "characteristic": "CTRL",
+      "framed": true,
+      "type_code": 5,
+      "type_name": "TPATH_MSG_SET_OPTIONS",
+      "payload_len": 8,
+      "expect_payload": null,
+      "total_len": 16,
+      "notes": "flags 0x1F = metric|voice|auto_refresh|haptic|offroute_alert",
+      "fields": {
+        "flags": "0x001F",
+        "offroute_m": 60,
+        "refresh_s": 30
+      },
+      "hex": "a5010500020008001f003c001e000000"
+    },
+    {
+      "name": "PING",
+      "direction": "phone->watch",
+      "characteristic": "CTRL",
+      "framed": true,
+      "type_code": 4,
+      "type_name": "TPATH_MSG_PING",
+      "payload_len": 4,
+      "expect_payload": null,
+      "total_len": 12,
+      "notes": "Liveness probe; watch answers PONG with the same token.",
+      "fields": {
+        "token": "0xDEADBEEF"
+      },
+      "hex": "a501040003000400efbeadde"
+    },
+    {
+      "name": "ROUTE_CLEAR",
+      "direction": "phone->watch",
+      "characteristic": "CTRL",
+      "framed": true,
+      "type_code": 3,
+      "type_name": "TPATH_MSG_ROUTE_CLEAR",
+      "payload_len": 0,
+      "expect_payload": null,
+      "total_len": 8,
+      "notes": "Drops route geometry and the cached basemap.",
+      "fields": {},
+      "hex": "a501030004000000"
+    },
+    {
+      "name": "ROUTE_META",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 16,
+      "type_name": "TPATH_MSG_ROUTE_META",
+      "payload_len": 36,
+      "expect_payload": null,
+      "total_len": 44,
+      "notes": "Announces the route, then POLYLINE_CHUNK frames follow. bounds come from routes.viewport (google.geo.type.Viewport).",
+      "fields": {
+        "route_id": "0x2A2A2A2A",
+        "polyline_len": 25,
+        "point_count": 12,
+        "total_distance_m": 772,
+        "total_duration_s": 165,
+        "step_count": 4,
+        "bounds_e7": "[385000000,-122200000 .. 385200000,-122000000]",
+        "zoom_hint": 15,
+        "flags": "0x03 (has_steps|traffic_aware)"
+      },
+      "hex": "a50110030a0024002a2a2a2a19000c0004030000a5000000040040a2f2164060b7f880aff516806dbaf80f03"
+    },
+    {
+      "name": "POLYLINE_CHUNK",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 17,
+      "type_name": "TPATH_MSG_POLYLINE_CHUNK",
+      "payload_len": 29,
+      "expect_payload": 29,
+      "total_len": 37,
+      "notes": "ASCII encoded polyline (Google polyline algorithm, precision 1e5).",
+      "fields": {
+        "chunk_index": 0,
+        "chunk_count": 1,
+        "text": "ipkcFfichVnP@j@BLoFVwM{E?"
+      },
+      "hex": "a50111020b001d000000010069706b634666696368566e50406a40424c6f4656774d7b453f"
+    },
+    {
+      "name": "STEP",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 18,
+      "type_name": "TPATH_MSG_STEP",
+      "payload_len": 22,
+      "expect_payload": 22,
+      "total_len": 30,
+      "notes": "maneuver 0x04 = TURN_LEFT. The phone maps Google's maneuver enum onto the TPATH table and sends the maneuver's location; the watch snaps it onto the route to get its along-route distance.",
+      "fields": {
+        "step_index": 3,
+        "maneuver": "TURN_LEFT (0x04)",
+        "flags": "0x01 (has_text)",
+        "lat_e7": 385000000,
+        "lon_e7": -122200000,
+        "text": "Turn left"
+      },
+      "hex": "a50112000c0016000300040140a2f2164060b7f8095475726e206c656674"
+    },
+    {
+      "name": "FIX",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 19,
+      "type_name": "TPATH_MSG_FIX",
+      "payload_len": 20,
+      "expect_payload": null,
+      "total_len": 28,
+      "notes": "flags 0x07 = valid|has_bearing|is_moving. Sent at 1 Hz.",
+      "fields": {
+        "lat_e7": 385000420,
+        "lon_e7": -122200150,
+        "speed_cms": 1125,
+        "bearing_deg_x10": 2730,
+        "accuracy_cm": 850,
+        "unix_time": 1796112000,
+        "satellites": 11,
+        "flags": "0x07"
+      },
+      "hex": "a50113000d001400e4a3f216aa5fb7f86504aa0a5203807e0e6b0b07"
+    },
+    {
+      "name": "BASEMAP_BEGIN",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 20,
+      "type_name": "TPATH_MSG_BASEMAP_BEGIN",
+      "payload_len": 32,
+      "expect_payload": null,
+      "total_len": 40,
+      "notes": "Static Maps response is JPEG; bounds let the watch project lat/lon to pixels itself. crc16 covers the whole JPEG body.",
+      "fields": {
+        "map_id": "0x0000BEEF",
+        "jpeg_len": 38,
+        "width": 468,
+        "height": 468,
+        "crc16": "0xDA7A",
+        "zoom": 15,
+        "format": "JPEG"
+      },
+      "hex": "a501140314002000efbe000026000000d401d4017ada0f0140a2f2164060b7f880aff516806dbaf8"
+    },
+    {
+      "name": "BASEMAP_CHUNK",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 21,
+      "type_name": "TPATH_MSG_BASEMAP_CHUNK",
+      "payload_len": 42,
+      "expect_payload": 42,
+      "total_len": 50,
+      "notes": "JPEG body. Real Static Maps images are 25-45 KB, so a real transfer is 1 frame plus ~60 frames of 500-byte chunks.",
+      "fields": {
+        "chunk_index": 0,
+        "chunk_count": 1,
+        "bytes": 38
+      },
+      "hex": "a501150215002a0000000100ffd8ffe04d3553544d3553544d3553544d3553544d3553544d3553544d3553544d355354ffd9"
+    },
+    {
+      "name": "BASEMAP_END",
+      "direction": "phone->watch",
+      "characteristic": "DATA",
+      "framed": true,
+      "type_code": 22,
+      "type_name": "TPATH_MSG_BASEMAP_END",
+      "payload_len": 6,
+      "expect_payload": null,
+      "total_len": 14,
+      "notes": "Closes the transfer; the watch verifies the CRC before decoding.",
+      "fields": {
+        "map_id": "0x0000BEEF",
+        "crc16": "0xDA7A"
+      },
+      "hex": "a501160016000600efbe00007ada"
+    },
+    {
+      "name": "ACK",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 131,
+      "type_name": "TPATH_MSG_ACK",
+      "payload_len": 7,
+      "expect_payload": null,
+      "total_len": 15,
+      "notes": "ack_seq 21 contiguous; bitmap bit 0 and bit 2 set => seq 22 and 24 also received. Watch acks phone DATA frames.",
+      "fields": {
+        "ack_seq": 21,
+        "bitmap": "0x00000005",
+        "nack_count": 0
+      },
+      "hex": "a50183012800070015000500000000"
+    },
+    {
+      "name": "CREDIT",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 132,
+      "type_name": "TPATH_MSG_CREDIT",
+      "payload_len": 2,
+      "expect_payload": null,
+      "total_len": 10,
+      "notes": "At most 8 unacked DATA frames may be in flight.",
+      "fields": {
+        "window": 8
+      },
+      "hex": "a5018400290002000800"
+    },
+    {
+      "name": "HELLO_ACK",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 128,
+      "type_name": "TPATH_MSG_HELLO_ACK",
+      "payload_len": 15,
+      "expect_payload": null,
+      "total_len": 23,
+      "notes": "accepted=1, reason=0 (OK). att_mtu 517 needs DLE + 2M PHY.",
+      "fields": {
+        "proto_version": 1,
+        "accepted": 1,
+        "reason": "OK",
+        "watch_caps": "0x1F",
+        "att_mtu": 517,
+        "credit_window": 8,
+        "watch_app_version": "0x0201",
+        "free_psram_kb": 5216
+      },
+      "hex": "a501800100000f000101001f0000000502080001026014"
+    },
+    {
+      "name": "ROUTE_READY",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 129,
+      "type_name": "TPATH_MSG_ROUTE_READY",
+      "payload_len": 8,
+      "expect_payload": null,
+      "total_len": 16,
+      "notes": "Polyline decoded into 12 points in 3 ms.",
+      "fields": {
+        "route_id": "0x2A2A2A2A",
+        "decoded_points": 12,
+        "decode_ms": 3
+      },
+      "hex": "a50181000c0008002a2a2a2a0c000300"
+    },
+    {
+      "name": "BASEMAP_READY",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 130,
+      "type_name": "TPATH_MSG_BASEMAP_READY",
+      "payload_len": 8,
+      "expect_payload": null,
+      "total_len": 16,
+      "notes": "JPEG decoded into the PSRAM framebuffer in 41 ms, CRC verified.",
+      "fields": {
+        "map_id": "0x0000BEEF",
+        "decode_ms": 41,
+        "crc_ok": 1
+      },
+      "hex": "a501820055000800efbe000029000100"
+    },
+    {
+      "name": "REQUEST",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 133,
+      "type_name": "TPATH_MSG_REQUEST",
+      "payload_len": 3,
+      "expect_payload": null,
+      "total_len": 11,
+      "notes": "code 3 = REROUTE. The watch asks for a fresh route when it strays more than offroute_m from the geometry.",
+      "fields": {
+        "code": "REROUTE (0x03)",
+        "value": 0
+      },
+      "hex": "a50185003c000300030000"
+    },
+    {
+      "name": "UI_EVENT",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 134,
+      "type_name": "TPATH_MSG_UI_EVENT",
+      "payload_len": 5,
+      "expect_payload": null,
+      "total_len": 13,
+      "notes": "Tap at the centre of the dial; the phone answers with a re-centred basemap.",
+      "fields": {
+        "event": "TAP (0x01)",
+        "x": 234,
+        "y": 120
+      },
+      "hex": "a50186003d00050001ea007800"
+    },
+    {
+      "name": "STATE",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 135,
+      "type_name": "TPATH_MSG_STATE",
+      "payload_len": 12,
+      "expect_payload": null,
+      "total_len": 20,
+      "notes": "state 6 = NAVIGATING. rssi -61 dBm.",
+      "fields": {
+        "state": "NAVIGATING (0x06)",
+        "reason": 0,
+        "battery_pct": 87,
+        "rssi_dbm": -61,
+        "free_psram_kb": 5216,
+        "free_dram_kb": 168,
+        "uptime_s": 3725
+      },
+      "hex": "a50187003e000c00060057c36014a8008d0e0000"
+    },
+    {
+      "name": "ERROR",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 136,
+      "type_name": "TPATH_MSG_ERROR",
+      "payload_len": 4,
+      "expect_payload": 4,
+      "total_len": 12,
+      "notes": "code 5 = CRC mismatch; the basemap is discarded.",
+      "fields": {
+        "code": "CRC (0x0005)",
+        "detail": 0,
+        "text": ""
+      },
+      "hex": "a50188003f00040005000000"
+    },
+    {
+      "name": "PONG",
+      "direction": "watch->phone",
+      "characteristic": "EVENT",
+      "framed": true,
+      "type_code": 137,
+      "type_name": "TPATH_MSG_PONG",
+      "payload_len": 4,
+      "expect_payload": null,
+      "total_len": 12,
+      "notes": "Echo of the PING token.",
+      "fields": {
+        "token": "0xDEADBEEF"
+      },
+      "hex": "a501890104000400efbeadde"
+    },
+    {
+      "name": "STATUS (read)",
+      "direction": "watch->phone",
+      "characteristic": "STATUS",
+      "framed": false,
+      "type_code": null,
+      "type_name": "n/a (unframed)",
+      "payload_len": 16,
+      "expect_payload": null,
+      "total_len": 16,
+      "notes": "Read on connect to learn whether the watch still holds a valid route and basemap, so the phone can skip a 40 KB resend.",
+      "fields": {
+        "state": "NAVIGATING (0x06)",
+        "has_route": 1,
+        "has_basemap": 1,
+        "route_id": "0x2A2A2A2A",
+        "map_id": "0x0000BEEF",
+        "route_age_s": 42,
+        "free_psram_kb": 5216
+      },
+      "hex": "060101002a2a2a2aefbe00002a006014"
+    }
+  ]
+}

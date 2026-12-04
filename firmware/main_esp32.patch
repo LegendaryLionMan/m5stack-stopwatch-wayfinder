@@ -1,0 +1,117 @@
+diff --git a/src/main_esp32.cpp b/src/main_esp32.cpp
+index 1f84fa4..8adff29 100644
+--- a/src/main_esp32.cpp
++++ b/src/main_esp32.cpp
+@@ -9,6 +9,7 @@
+ #include <string.h>
+ #include <time.h>
+ 
++#include "app/nav_app.h"
+ #include "hw/device_display.h"
+ #include "hw/device_feedback.h"
+ #include "hw/device_portal.h"
+@@ -47,6 +48,7 @@ watch::WatchConfig s_config;
+ watch::hw::BootHealth s_boot_health;
+ watch::ChronoSession s_chrono;
+ watch::CountdownTimer s_timer;
++watch::NavApp s_nav_app;
+ 
+ uint32_t s_boot_ms = 0;
+ uint32_t s_last_ui_ms = 0;
+@@ -258,6 +260,13 @@ void stop_wifi_radio() {
+ }
+ 
+ void start_wifi_sync(uint32_t now) {
++    // Wi-Fi and BLE cannot run at the same time on the ESP32-S3: Bluedroid
++    // alone takes ~82 KB of the internal DRAM that Wi-Fi needs. The
++    // navigation session owns the radio while it runs, so the 5-minute duty
++    // cycle waits for it.
++    if (watch::NavApp::session_active()) {
++        return;
++    }
+     if (!s_wifi_listener_registered) {
+         WiFi.onEvent(log_wifi_event);
+         s_wifi_listener_registered = true;
+@@ -283,6 +292,11 @@ void start_wifi_sync(uint32_t now) {
+ bool read_clock(watch::State * state);
+ 
+ void update_network(uint32_t now) {
++    // The navigation session owns the radio: BLE and Wi-Fi do not fit in the
++    // ESP32-S3's DRAM at the same time.
++    if (watch::NavApp::session_active()) {
++        return;
++    }
+     // Harvest completed background Open-Meteo fetch without blocking loop().
+     if (s_weather_task_done && !s_weather_task_running) {
+         s_weather_task_done = false;
+@@ -464,6 +478,30 @@ void handle_buttons(uint32_t now) {
+         M5.BtnB.wasReleased() || M5.Touch.getDetail().wasPressed();
+     if (!any_edge) return;
+ 
++    // The navigation app gets the buttons and the touch first: it can claim
++    // them (BtnA recentres the map, a long B leaves navigation) and the
++    // watch face only sees what the navigation app did not take.
++    if (watch::NavApp::session_active()) {
++        if (M5.Touch.getDetail().wasPressed()) {
++            const auto & detail = M5.Touch.getDetail();
++            s_nav_app.on_touch(static_cast<int16_t>(detail.x),
++                               static_cast<int16_t>(detail.y),
++                               watch::AppContext{});
++            return;
++        }
++        watch::ButtonEvent ev = watch::ButtonEvent::ShortPress;
++        if (M5.BtnB.wasHold()) {
++            ev = watch::ButtonEvent::LongPress;
++        } else if (M5.BtnB.wasReleased() && !M5.BtnB.wasReleasedAfterHold()) {
++            ev = watch::ButtonEvent::ShortPress;
++        }
++        const auto id = (M5.BtnA.wasPressed()) ? watch::ButtonId::LeftA
++                                               : watch::ButtonId::RightB;
++        if (s_nav_app.on_button(id, ev, watch::AppContext{})) {
++            return;
++        }
++    }
++
+     // Boost CPU before UI render so mode/button updates never render at 80 MHz.
+     const bool was_aod = s_state.aod_active;
+     const bool was_ringing = s_state.alarm_ringing || s_timer.finished;
+@@ -741,6 +779,11 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
+ 
+ void maybe_sleep_on_battery(uint32_t now) {
+     if (s_config.sleep_timeout_s == 0U) return;
++    // Light sleep would drop the BLE link, so a navigation session must keep
++    // the watch awake.
++    if (watch::NavApp::session_active()) {
++        return;
++    }
+     if (s_chrono.running || s_timer.running || s_timer.finished ||
+         s_state.alarm_ringing || s_wifi_sync != WifiSyncState::Off) {
+         return;
+@@ -829,6 +872,12 @@ void setup() {
+     watch::ui::set_row3_tap_cb(on_row3_tapped);
+ 
+     watch::ui::create(lv_screen_active());
++    // The navigation screen lives beside the watch face; the radio is only
++    // switched on while a session runs, because Bluedroid costs ~82 KB of
++    // DRAM. The watch face stays on screen until a route arrives.
++    watch::AppContext nav_ctx{};
++    nav_ctx.now_ms = millis();
++    s_nav_app.on_start(nav_ctx);
+     s_base_brightness = M5.Display.getBrightness();
+     if (s_base_brightness == 0) s_base_brightness = 180;
+ 
+@@ -866,6 +915,14 @@ void loop() {
+ #endif
+     watch::hw::poll_display();
+     const uint32_t now = millis();
++    {
++        watch::AppContext nav_ctx{};
++        nav_ctx.now_ms = now;
++        nav_ctx.usb_powered = s_state.battery_charging;
++        nav_ctx.battery_mv = s_state.battery_mv;
++        nav_ctx.vbus_mv = s_state.vbus_mv;
++        s_nav_app.on_tick(nav_ctx);
++    }
+     const uint32_t dt_ms = now - s_last_loop_ms;
+     s_last_loop_ms = now;
+     lv_tick_inc(now - s_last_lv_tick_ms);

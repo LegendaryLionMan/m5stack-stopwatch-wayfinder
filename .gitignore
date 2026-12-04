@@ -1,0 +1,33 @@
+# Build artefacts
+native/build/
+native/watch_sim
+native/watch_sim.exe
+tests/build/
+firmware/tests/build/
+out/
+*.o
+.verify-out/
+
+# The base firmware checkout the navigation firmware is built against.
+base-firmware/
+
+# The local toolchain (JDK, Gradle, Android SDK, Kotlin) provisioned for
+# this machine. It is not part of the project.
+.toolchain/
+
+# Local configuration: the base firmware's watch_config.h holds the Wi-Fi
+# credentials and the API keys, and is gitignored there for the same reason.
+watch_config.h
+local.properties
+
+# Gradle / Android build output and caches.
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+*.apk
+*.aab
+
+# Python
+__pycache__/
+*.pyc

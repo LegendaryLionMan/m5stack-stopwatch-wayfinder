@@ -1,0 +1,231 @@
+# Continue the M5Stack Wayfinder work — handoff
+
+You are continuing the trip-path navigation project for the M5Stack StopWatch
+and the Android companion app. Your working directory is
+`C:\dev\m5stack-stopwatch-wayfinder` — that is the project folder, and the
+session you are in is rooted there.
+
+**The phone half of the link is built, checked and ready to run. The session
+itself still needs the phone plugged back in.**
+
+## Where things stand
+
+Everything below was done and verified on real hardware in the previous
+session. Do not redo it.
+
+1. The project was moved from `C:\dev\m5-stopwatch-wayfinder` to
+   `C:\dev\m5stack-stopwatch-wayfinder`. All content moved; the old folder is
+   empty (0 entries). It still exists on disk only because the sandbox
+   refuses to trash a directory that is a chat's working folder — the user
+   removes it by hand. Do not recreate it and do not work in it.
+2. **The basemap JPEG never decoded on the watch.** Root cause: ChaN's
+   TJpgDec calls the input callback with a null buffer to mean "discard these
+   bytes" — it steps over the JFIF APP0 header that way. The callback
+   returned 0 there, so the decoder saw a truncated stream and refused the
+   whole image. Fixed in `firmware/src/hw/device_jpeg.cpp`: the callback now
+   advances `jpeg_pos` and returns the byte count even when `buff == nullptr`.
+3. **The wire protocol had been lying.** `BASEMAP_READY` was raised on the
+   CRC event, so the BLE smoke test printed "the watch decoded the basemap"
+   while the device had in fact rejected the image. Now the model marks the
+   basemap usable only after `on_basemap_decoded(true)` — after pixels exist
+   — and the firmware sends `BASEMAP_READY` only then. A CRC mismatch, an
+   incomplete transfer or a failed decode goes to the phone as `ERROR` with
+   `TPATH_ERR_CRC` / `TPATH_ERR_JPEG_DECODE`. No wire-format change: those
+   codes already existed in `include/trip_path_protocol.h`, so the 23 test
+   vectors are unchanged.
+4. **The offline harness now runs the firmware's real decoder**:
+   `firmware/tests/jpeg_decode_test.cpp` + `firmware/tests/Makefile`, wired
+   into `verify.sh`. It encodes with libjpeg, decodes with the firmware's
+   `decode_jpeg_rgb565()` and compares pixel by pixel at 64x64, 468x468 and
+   936x936. Compiled against the pre-fix decoder it fails all three sizes
+   with "the firmware decoder refused a valid JPEG", so this bug cannot come
+   back unnoticed.
+5. The firmware was rebuilt and flashed (2,227,520 bytes, "Hash of data
+   verified") and driven over real BLE by `tools/ble_smoke_test.py`:
+   handshake accepted, ATT MTU 517, 115 route points decoded on the device
+   in 120 ms, basemap decoded on the device in 25 ms ("[nav] the basemap is
+   ready"), states `ROUTE_READY → BASEMAP_LOADING → NAVIGATING` at 1 Hz.
+6. `./verify.sh`: **12 passed, 0 failed, 1 skipped** (the skip is the diagram
+   layout checker, whose skill is not installed on this machine).
+
+## What was done in the session after that — the phone half
+
+The Android app had never run against a real central. It still has not (the
+phone was disconnected before the run), but the code is now fixed, checked and
+one command away from the run.
+
+7. **Two showstopper defects in the Kotlin GATT client**
+   (`android/app/src/main/java/com/wayfinder/companion/ble/TpathBleClient.kt`):
+   * `sendHello()` fires on `STATE_CONNECTED`, but the characteristics only
+     exist after service discovery, so the HELLO frame sat in the outbox and
+     nothing ever flushed it. The session would have stalled at "The link is
+     CONNECTED". Fixed: `flush()` at the end of `onServicesDiscovered`.
+   * `flush()` could write while a write was in flight (the worker thread
+     sends the route and the basemap, the main thread sends the 1 Hz fix), so
+     the stack refused the second write and the head frame was written twice.
+     Fixed with an explicit in-flight frame: the callback retires exactly the
+     frame that was written, a refused frame is dropped instead of stalling
+     the queue, and the sequence numbers are handed out under the queue's
+     lock.
+   * Also: the scan now restarts itself every 10 s instead of giving up, and
+     the worker executor is revived after a stop (a second session in the
+     same process used to plan no route at all).
+8. **The app can run a session without a Google API key.** Without one it
+   generates the route, draws the basemap as a JPEG on the phone and walks
+   the position along the route: `OfflineRoute` (pure Kotlin geometry) and
+   `OfflineProvider` (the bitmap). It mirrors `tools/fake_phone.py`'s
+   synthetic provider exactly, so the watch sees the same session shape that
+   has already been proven over real BLE. **The Google path is untouched** —
+   typing a key into the app still uses the real Routes and Static Maps APIs,
+   and the key still never leaves the phone.
+9. **That geometry is machine-checked against the desktop reference**:
+   `tools/check_offline_route.py` compares the polyline byte for byte (and
+   its round trip through the reference decoder), the distances, the
+   bearings, the route bounds and the padded map bounds: 351 checks. Wired
+   into `verify.sh` as "the offline route matches the desktop reference".
+10. **`tools/phone_session.py`** drives the whole run: it grants the
+    permissions, fills the app's form from a UI dump, presses "Start
+    navigation", and captures the watch's serial log (COM3, **unfiltered**)
+    and the phone's logcat at the same time, then prints a verdict. It waits
+    for the watch to report that it is advertising before the phone starts
+    looking for it.
+11. The APK was rebuilt: `android/app/build/outputs/apk/debug/app-debug.apk`,
+    929,700 bytes.
+12. **The navigation face was rendered and shown.** `tools/nav_demo.py` runs
+    the phone → watch loop on the desktop, writes the real 468×468 frames to
+    `out/demo/` and asserts the states: the geometry-only phase (route from
+    the polyline, `NO FIX`, `DEGRADED`), the navigating phase (basemap, route,
+    marker, next manoeuvre, distance, remaining distance, ETA) and the
+    off-route alert. The desktop BLE harness was also re-run against the real
+    watch: `HELLO_ACK accepted=1 att_mtu=517`, `ROUTE_READY decoded_points=115
+    decode_ms=120`, `BASEMAP_READY decode_ms=25 crc_ok=1`, states
+    `BASEMAP_LOADING → NAVIGATING`, device log `[nav] route ready: 115 points
+    in 120 ms` and `[nav] the basemap is ready`.
+    **The CASIO dial is only the idle face** — the navigation face takes over
+    while a central is connected, and the watch returns to the dial when it
+    disconnects. That is why the watch looks like the old project when
+    nothing is connected.
+
+## What is left — one command, once the phone is attached
+
+```powershell
+& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk\platform-tools\adb.exe install -r C:\dev\m5stack-stopwatch-wayfinder\android\app\build\outputs\apk\debug\app-debug.apk
+& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe C:\dev\m5stack-stopwatch-wayfinder\tools\phone_session.py --duration 30
+```
+
+- What to prove: `HELLO → HELLO_ACK`, route + polyline chunks, the basemap
+  transfer, fixes at 1 Hz; and on the watch: the nav face takes over, the
+  route renders, the basemap decodes ("[nav] the basemap is ready") and the
+  watch reaches `NAVIGATING`.
+- The desktop harness already proves the byte-level protocol in both
+  directions, so a failure on the phone is most likely in the BLE transport
+  layer — characteristic writes, MTU handling, the single-frame-in-flight
+  queue — not in the protocol itself.
+- Check the watch's own serial log at the same time (COM3, 115200). That log
+  is the ground truth; the phone UI can hide a failure.
+- The driver's verdict is crude (it looks for the app's own report strings),
+  so read the serial log before trusting it.
+- Also still unmeasured: BLE throughput and battery life during a session,
+  and the watch's own dial / SoftAP portal / Wi-Fi weather sync with a
+  navigation session running.
+
+## Do not make the machine crawl again
+
+The project folder holds the whole toolchain (`.toolchain`: Android SDK,
+Gradle, JDK, Kotlin — roughly 200,000 files). A `grep`, a `glob` or a
+`Get-ChildItem` over the **project root** walks all of it and takes minutes,
+and Windows Defender scans everything it touches. That, plus only 715 MB free
+of 16 GB (two leftover Gradle/Kotlin daemons holding ~1.7 GB), is what made
+the desktop unusable in the middle of the last session.
+
+- Scope every search to one narrow path; never to the project root.
+- The daemons are stopped and the build runs with `--no-daemon`, so nothing
+  squats afterwards. Free memory was back to ~1.6 GB.
+- `Get-CimInstance Win32_SerialPort` hangs; use
+  `[System.IO.Ports.SerialPort]::GetPortNames()`.
+
+## Hard invariants — breaking one breaks the device
+
+- The watch has **no GNSS**. It gets positions from the phone.
+- The **Google API key never leaves the phone**. The watch receives pixels
+  and geometry, never credentials.
+- **Wi-Fi and BLE must never run concurrently** on the ESP32-S3 (DRAM). The
+  navigation session owns the radio; the Wi-Fi duty cycle waits for it.
+- Base-firmware rules: M5IOE1 pins gpio4/5/8 HIGH before `M5.begin()`;
+  `qio_opi`; `default_16MB.csv`; never `esp_light_sleep_start()` while VBUS
+  ≥ 4000 mV; never `WiFi.scanNetworks()` while the SoftAP runs.
+- The panel size is read at runtime from `M5.Display.width()/height()` —
+  never hard-code 466 or 468; design for r ≤ 233.
+- `base-firmware/m5stack-stopwatch-casio/include/watch_config.h` (copied from
+  `watch_config.h.example`, no credentials) stays gitignored;
+  `auto_display` must stay true.
+- `include/trip_path_protocol.h` is the normative wire format. The 23
+  vectors in `testvectors/` are generated by `tools/gen_test_vectors.py` —
+  never hand-edit them. Change the header first, regenerate the vectors,
+  then update the Kotlin.
+
+## Do not touch
+
+- `C:\dev\m5stack-stopwatch-casio` — the **original upstream clone** of the
+  base firmware. It is not part of this project. Never delete or modify it.
+- `C:\dev\m5-stopwatch-wayfinder` — the empty old project folder. The user
+  removes it by hand.
+- `base-firmware/m5stack-stopwatch-casio` is the **in-project** checkout that
+  the navigation code is synced into. Re-sync it before every flash:
+  `./firmware/sync_base_firmware.sh <that path>`.
+
+## Toolchain (vendored inside the project, nothing installed system-wide)
+
+- JDK `.toolchain\jdk\jdk-17.0.21.1+2` · Gradle `.toolchain\gradle-8.7\bin\gradle.bat`
+- Android SDK `.toolchain\android-sdk` (adb in `platform-tools`)
+- Kotlin `.toolchain\kotlinc\bin\kotlinc.bat` (2.0.21)
+- Python venv with bleak + Pillow `.toolchain\ble-venv\Scripts\python.exe`
+- make/gcc/g++ `C:\msys64\ucrt64\bin` · Git Bash `C:\Program Files\Git\bin\bash.exe`
+- PlatformIO 6.2.0 (`pio` on PATH)
+
+`android/local.properties` must keep
+`sdk.dir=C:/dev/m5stack-stopwatch-wayfinder/.toolchain/android-sdk` —
+**forward slashes**; Java's `Properties.load` eats backslashes.
+
+## Commands that work
+
+```powershell
+# desktop harness (everything)
+$env:JAVA_HOME = "C:\dev\m5stack-stopwatch-wayfinder\.toolchain\jdk\jdk-17.0.21.1+2"
+$env:PATH = "C:\dev\m5stack-stopwatch-wayfinder\.toolchain\kotlinc\bin;C:\msys64\ucrt64\bin;C:\Program Files\Git\usr\bin;C:\Program Files\Git\bin;$env:JAVA_HOME\bin;$env:PATH"
+& 'C:\Program Files\Git\bin\bash.exe' -lc "cd /c/dev/m5stack-stopwatch-wayfinder && ./verify.sh"
+
+# the phone on the watch
+& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk\platform-tools\adb.exe devices
+& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk\platform-tools\adb.exe install -r C:\dev\m5stack-stopwatch-wayfinder\android\app\build\outputs\apk\debug\app-debug.apk
+& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe C:\dev\m5stack-stopwatch-wayfinder\tools\phone_session.py --duration 30
+
+# rebuild the APK (no daemon left behind)
+$env:ANDROID_SDK_ROOT = "C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk"
+$env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
+& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\gradle-8.7\bin\gradle.bat -p C:\dev\m5stack-stopwatch-wayfinder\android --no-daemon assembleDebug
+
+# build and flash the firmware (sync the base checkout first)
+pio run -d C:\dev\m5stack-stopwatch-wayfinder\base-firmware\m5stack-stopwatch-casio -e m5stack-stopwatch
+pio run -d C:\dev\m5stack-stopwatch-wayfinder\base-firmware\m5stack-stopwatch-casio -e m5stack-stopwatch --target upload --upload-port COM3
+
+# drive the watch over real BLE (desktop half)
+& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe C:\dev\m5stack-stopwatch-wayfinder\tools\ble_smoke_test.py --duration 25
+
+# read the watch's serial log (capture UNFILTERED - a filter once hid the error)
+$port = New-Object System.IO.Ports.SerialPort 'COM3', 115200, 'None', 8, 'One'
+$port.ReadTimeout = 500; $port.Open(); Start-Sleep -Seconds 22; $out = $port.ReadExisting(); $port.Close()
+```
+
+Note: opening COM3 resets the watch (`rst:0x15 USB_UART_CHIP_RESET`); it
+reboots into the nav firmware and starts advertising again by itself. The
+serial log therefore always opens with the boot banner.
+
+## Read these first
+
+`README.md` (overview + verification table), `DESIGN.md`, `BLE_PROTOCOL.md`
+(frame layouts and the `BASEMAP_READY` contract), `firmware/README.md`
+(how the navigation code is integrated into the base firmware).
+
+Work from evidence, not assumption: when the watch misbehaves, read the
+watch's serial log before touching the code.
