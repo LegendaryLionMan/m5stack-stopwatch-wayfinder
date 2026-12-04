@@ -142,7 +142,9 @@ private:
     int marker_y_ = 0;
     int map_offset_x_ = 0;
     int map_offset_y_ = 0;
-    bool off_route_shown_ = false;
+    /// The colour currently applied to the status label, so it is only
+    /// rewritten when the look actually changes.
+    uint32_t status_colour_ = 0;
 
     geo::PointE7 position_{};
     double bearing_deg_ = 0.0;

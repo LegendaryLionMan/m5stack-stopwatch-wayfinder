@@ -71,6 +71,8 @@ public:
                            const uint8_t * data, size_t len);
     void on_step(const tpath::Step & s);
     void on_fix(const tpath::Fix & f);
+    /// One hazard ahead of the driver, as decided by the phone.
+    void on_hazard(const tpath::Hazard & h);
     void on_basemap_begin(const tpath::BasemapBegin & b);
     void on_basemap_chunk(uint16_t index, uint16_t count,
                           const uint8_t * data, size_t len);
@@ -153,6 +155,10 @@ public:
     uint8_t padding_pct() const { return padding_pct_; }
     uint16_t option_flags() const { return options_flags_; }
 
+    /// The hazard ahead of the driver. `kind` is TPATH_HAZARD_NONE when there
+    /// is none; the phone owns the decision, the watch only displays it.
+    const tpath::Hazard & hazard() const { return hazard_; }
+
     /// Human-readable one-line summary, used by the simulator and tests.
     std::string summary() const;
 
@@ -207,6 +213,8 @@ private:
     bool fix_time_valid_ = false;
     double progress_m_ = 0.0;
     double off_route_m_ = 0.0;
+
+    tpath::Hazard hazard_{};
 
     BasemapInfo basemap_{};
     std::vector<uint8_t> basemap_bytes_;

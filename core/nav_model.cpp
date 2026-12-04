@@ -104,6 +104,14 @@ bool Model::on_frame(const tpath::Frame & f)
         }
         return false;
     }
+    case TPATH_MSG_HAZARD: {
+        tpath::Hazard h;
+        if (tpath::parse_hazard(f, h)) {
+            on_hazard(h);
+            return true;
+        }
+        return false;
+    }
     case TPATH_MSG_BASEMAP_BEGIN: {
         tpath::BasemapBegin b;
         if (tpath::parse_basemap_begin(f, b)) {
@@ -179,6 +187,7 @@ void Model::clear_route()
     basemap_crc_ok_ = false;
     progress_m_ = 0.0;
     off_route_m_ = 0.0;
+    hazard_ = tpath::Hazard{};
     state_ = State::RouteReady;
     update_state();
 }
@@ -314,6 +323,13 @@ void Model::on_fix(const tpath::Fix & f)
     have_last_fix_ = true;
     recompute_progress();
     update_state();
+}
+
+void Model::on_hazard(const tpath::Hazard & h)
+{
+    // The phone decides; the watch holds the last thing it was told. A frame
+    // with kind == TPATH_HAZARD_NONE clears it, so nothing has to time out.
+    hazard_ = h;
 }
 
 void Model::on_basemap_begin(const tpath::BasemapBegin & b)

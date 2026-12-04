@@ -619,6 +619,23 @@ void test_nav_model()
     clear.type = TPATH_MSG_ROUTE_CLEAR;
     model.on_frame(clear);
     check(!model.has_route(), "ROUTE_CLEAR drops the route");
+
+    // A hazard ahead, then cleared. The phone owns the decision, the watch
+    // only holds it and shows it.
+    model.on_frame(tpath::make_hazard(TPATH_HAZARD_SPEED_CAMERA, 50, 250,
+                                      385050000, -122200000));
+    check_eq(model.hazard().kind, TPATH_HAZARD_SPEED_CAMERA,
+             "the model holds the hazard");
+    check_eq(model.hazard().distance_m, 250, "the model holds the hazard distance");
+    check_eq(model.hazard().speed_limit_kmh, 50, "the model holds the speed limit");
+    model.on_frame(tpath::make_hazard(TPATH_HAZARD_NONE, 0, 0, 0, 0));
+    check_eq(model.hazard().kind, TPATH_HAZARD_NONE,
+             "a NONE frame clears the hazard");
+    model.on_frame(tpath::make_hazard(TPATH_HAZARD_SPEED_CAMERA, 50, 250,
+                                      385050000, -122200000));
+    model.clear_route();
+    check_eq(model.hazard().kind, TPATH_HAZARD_NONE,
+             "clearing the route clears the hazard");
 }
 
 void test_nav_model_no_basemap()

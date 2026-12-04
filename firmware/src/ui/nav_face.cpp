@@ -540,7 +540,7 @@ void NavFace::destroy()
     // The cached widget state belongs to objects that no longer exist.
     visible_ = false;
     marker_shown_ = false;
-    off_route_shown_ = false;
+    status_colour_ = 0;
     map_offset_x_ = 0;
     map_offset_y_ = 0;
     icon_maneuver_ = -1;
@@ -877,22 +877,49 @@ void NavFace::update_hud(const nav::Model & model)
         set_text_if_changed(instruction_, "waiting for a route");
     }
 
+    const bool off_route = model.off_route(60.0);
+    const tpath::Hazard & hazard = model.hazard();
+    const bool hazard_on = hazard.kind != TPATH_HAZARD_NONE;
+
     char line[64];
-    std::snprintf(line, sizeof(line), "%s  ·  %s",
-                  geo::format_distance_m(model.remaining_m()).c_str(),
-                  geo::format_duration_s(model.eta_s()).c_str());
+    if (hazard_on) {
+        // A hazard takes the whole pill: the distance to it replaces the
+        // remaining distance and ETA, which matter less for the next few
+        // hundred metres.
+        std::snprintf(line, sizeof(line), "CAMERA %u m",
+                      static_cast<unsigned>(hazard.distance_m));
+    } else {
+        std::snprintf(line, sizeof(line), "%s  ·  %s",
+                      geo::format_distance_m(model.remaining_m()).c_str(),
+                      geo::format_duration_s(model.eta_s()).c_str());
+    }
     set_text_if_changed(summary_, line);
 
     // The manoeuvre name is already on screen as an arrow, so the status line
-    // carries the state, and the off-route warning takes it over when it fires.
-    const bool off_route = model.off_route(60.0);
-    set_text_if_changed(status_,
-                        off_route ? "OFF ROUTE" : nav::state_name(model.state()));
-    if (off_route != off_route_shown_) {
-        lv_obj_set_style_text_color(
-            status_, lv_color_hex(off_route ? 0xFF6B35 : 0x9AA4B8),
-            LV_PART_MAIN);
-        off_route_shown_ = off_route;
+    // carries the state; the off-route warning and a hazard take it over.
+    char status_text[32];
+    if (hazard_on) {
+        if (hazard.speed_limit_kmh > 0) {
+            std::snprintf(status_text, sizeof(status_text), "LIMIT %u km/h",
+                          static_cast<unsigned>(hazard.speed_limit_kmh));
+        } else {
+            std::snprintf(status_text, sizeof(status_text), "SPEED CAMERA");
+        }
+    } else {
+        std::snprintf(status_text, sizeof(status_text), "%s",
+                      off_route ? "OFF ROUTE" : nav::state_name(model.state()));
+    }
+    set_text_if_changed(status_, status_text);
+
+    // The status line has three looks: dim for the state, orange when off
+    // route, amber for a hazard. Only touch the colour when the look changes,
+    // because a style write invalidates the label.
+    const uint32_t status_colour =
+        hazard_on ? 0xFFB020u : (off_route ? 0xFF6B35u : 0x9AA4B8u);
+    if (status_colour != status_colour_) {
+        lv_obj_set_style_text_color(status_, lv_color_hex(status_colour),
+                                    LV_PART_MAIN);
+        status_colour_ = status_colour;
     }
 }
 
