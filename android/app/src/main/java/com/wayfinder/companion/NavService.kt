@@ -16,6 +16,7 @@ import android.util.Log
 import com.wayfinder.companion.ble.TpathBleClient
 import com.wayfinder.companion.data.GoogleRoutesClient
 import com.wayfinder.companion.data.GoogleStaticMapsClient
+import com.wayfinder.companion.data.HazardTracker
 import com.wayfinder.companion.data.LocationProvider
 import com.wayfinder.companion.data.OfflineProvider
 import com.wayfinder.companion.model.Fix
@@ -69,6 +70,13 @@ class NavService : Service() {
     private var lastFixAt = 0L
     private var helloAccepted = false
     private var listener: Listener? = null
+
+    /**
+     * Speed cameras ahead on the route. The selection is pure, so it runs on
+     * the thread that delivers the fix; the Overpass fetch that fills its
+     * cache is posted to [worker].
+     */
+    private val hazards = HazardTracker()
 
     /**
      * Set when the session runs without a Google API key: the route, the
@@ -386,6 +394,9 @@ class NavService : Service() {
             )
         }
         routeId++
+        // The new route has its own cameras: re-send the selection instead of
+        // leaving the watch showing one from the old route.
+        hazards.reset()
     }
 
     private fun sendBasemap(basemap: com.wayfinder.companion.model.Basemap) {
@@ -457,6 +468,23 @@ class NavService : Service() {
                 flags = flags,
             ),
         )
+
+        // The hazard is picked from the cached cameras, so this stays cheap
+        // and can run on the fix thread; the fetch that fills the cache goes
+        // to the worker.
+        val hazard = hazards.update(
+            nowMs = now,
+            latitude = latitude,
+            longitude = longitude,
+            bearingDeg = bearingDeg.toDouble(),
+            routePolyline = route?.polyline,
+        )
+        if (hazard != null) {
+            ble?.send(hazard)
+        }
+        if (!worker.isShutdown && hazards.needsRefresh(now, latitude, longitude)) {
+            worker.execute { hazards.refresh(latitude, longitude) }
+        }
     }
 
     /**
