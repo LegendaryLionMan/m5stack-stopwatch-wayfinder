@@ -13,6 +13,34 @@ cd "$ROOT"
 QUICK=0
 [ "${1:-}" = "--quick" ] && QUICK=1
 
+# The Android checks used to depend on kotlinc and java being on PATH. This
+# machine carries its own copy under .toolchain/, so a plain ./verify.sh
+# silently skipped both checks and still exited 0 — a green run that verified
+# nothing about the phone. Prefer the vendored tools when they are there.
+if [ -z "${KOTLINC:-}" ]; then
+    if [ -x ".toolchain/kotlinc/bin/kotlinc" ]; then
+        KOTLINC=".toolchain/kotlinc/bin/kotlinc"
+    elif [ -x ".toolchain/kotlinc/bin/kotlinc.bat" ]; then
+        KOTLINC=".toolchain/kotlinc/bin/kotlinc.bat"
+    else
+        KOTLINC="kotlinc"
+    fi
+fi
+# The kotlinc launcher is a shell script that runs `java`, so the JDK has to be
+# on PATH — setting a variable is not enough. Prefer the vendored one.
+if ! command -v java >/dev/null 2>&1; then
+    for candidate in .toolchain/jdk/*/bin/java .toolchain/jdk/*/bin/java.exe; do
+        if [ -x "$candidate" ]; then
+            JAVA_DIR="$(cd "$(dirname "$candidate")" && pwd)"
+            PATH="$JAVA_DIR:$PATH"
+            export PATH
+            JAVA="$JAVA_DIR/$(basename "$candidate")"
+            break
+        fi
+    done
+fi
+JAVA="${JAVA:-java}"
+
 PASS=0
 FAIL=0
 SKIP=0
@@ -127,8 +155,7 @@ fi
 # ---------------------------------------------------------------------------
 step "The Kotlin codec matches the C wire format"
 
-KOTLINC="${KOTLINC:-kotlinc}"
-if command -v "$KOTLINC" >/dev/null; then
+if command -v "$KOTLINC" >/dev/null 2>&1 || [ -x "$KOTLINC" ]; then
     # The sources are found by pattern, not by a fixed path, so moving the
     # Kotlin package does not break this check.
     KOTLIN_SOURCES=$(find android/app/src/main/java -path "*tpath/Tpath*.kt" | sort)
@@ -137,15 +164,17 @@ if command -v "$KOTLINC" >/dev/null; then
     # path the shell would resolve.
     OUT_DIR="$ROOT/.verify-out"
     mkdir -p "$OUT_DIR"
+    # A stale jar from an earlier run would otherwise be executed after a
+    # failed compile and report a PASS for code that no longer builds.
+    rm -f "$OUT_DIR/vectorcheck.jar"
     "$KOTLINC" -nowarn $KOTLIN_SOURCES \
         android/tools/VectorCheck.kt -include-runtime -d "$OUT_DIR/vectorcheck.jar" \
         >"$OUT_DIR/verify_kotlin.txt" 2>&1
-    if [ $? -ne 0 ]; then
+    if [ $? -ne 0 ] || [ ! -f "$OUT_DIR/vectorcheck.jar" ]; then
         bad "the Kotlin codec does not compile"
         sed 's/^/        /' "$OUT_DIR/verify_kotlin.txt" | tail -15
         echo
-    fi
-    if java -jar "$OUT_DIR/vectorcheck.jar" testvectors/vectors.json > /tmp/verify_out.txt 2>&1; then
+    elif "$JAVA" -jar "$OUT_DIR/vectorcheck.jar" testvectors/vectors.json > /tmp/verify_out.txt 2>&1; then
         ok "the Kotlin codec produces byte-identical frames ($(cat /tmp/verify_out.txt))"
     else
         bad "the Kotlin codec disagrees with the header"
@@ -156,31 +185,32 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "The offline route matches the desktop reference"
+step "The offline route's maths matches the reference"
 
 # The phone can run a session without the Google APIs: it generates the route,
-# the basemap and the position itself. That geometry has to be identical to
-# the desktop provider, because that is the implementation which has already
-# driven a real watch over real BLE.
-if command -v "$KOTLINC" >/dev/null && command -v java >/dev/null &&
+# the basemap and the position itself. The polyline encoder, the bounds and
+# the distance maths are checked against an independent Python implementation
+# of the same formulas.
+if { command -v "$KOTLINC" >/dev/null 2>&1 || [ -x "$KOTLINC" ]; } &&
    command -v python3 >/dev/null; then
     KOTLIN_ROUTE_SOURCES=$(find android/app/src/main/java \
         \( -path "*companion/model/RouteModel.kt" \
         -o -path "*companion/data/OfflineRoute.kt" \
         -o -path "*tpath/TpathProtocol.kt" \) | sort)
     mkdir -p "$OUT_DIR"
+    rm -f "$OUT_DIR/offlinecheck.jar"
     "$KOTLINC" -nowarn $KOTLIN_ROUTE_SOURCES \
         android/tools/OfflineCheck.kt -include-runtime -d "$OUT_DIR/offlinecheck.jar" \
         >"$OUT_DIR/verify_offline.txt" 2>&1
-    if [ $? -ne 0 ]; then
+    if [ $? -ne 0 ] || [ ! -f "$OUT_DIR/offlinecheck.jar" ]; then
         bad "the offline route does not compile"
         sed 's/^/        /' "$OUT_DIR/verify_offline.txt" | tail -15
         echo
-    elif python3 tools/check_offline_route.py "$OUT_DIR/offlinecheck.jar" \
+    elif JAVA="$JAVA" python3 tools/check_offline_route.py "$OUT_DIR/offlinecheck.jar" \
         > /tmp/verify_out.txt 2>&1; then
-        ok "the offline route matches the desktop reference ($(cat /tmp/verify_out.txt))"
+        ok "the offline route maths matches the reference ($(cat /tmp/verify_out.txt))"
     else
-        bad "the offline route disagrees with the desktop reference"
+        bad "the offline route disagrees with the reference"
         sed 's/^/        /' /tmp/verify_out.txt | tail -20
     fi
 else
@@ -192,11 +222,12 @@ step "The end-to-end session"
 
 if [ "$QUICK" = "1" ]; then
     skip "the end-to-end session (--quick)"
-elif command -v python3 >/dev/null && [ -x native/watch_sim ]; then
+elif command -v python3 >/dev/null &&
+     { [ -x native/watch_sim ] || [ -x native/watch_sim.exe ]; }; then
     run "the phone and the watch complete a session" \
         python3 tools/e2e_test.py --off-route
 else
-    skip "the end-to-end session"
+    skip "the end-to-end session (no python3, or the simulator was not built)"
 fi
 
 # ---------------------------------------------------------------------------

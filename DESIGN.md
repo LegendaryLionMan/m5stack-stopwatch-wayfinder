@@ -270,9 +270,17 @@ The round panel's corner mask is the binding layout constraint: every element mu
 
 | Region | Content | Constraint |
 |---|---|---|
-| Top arc | Next maneuver icon + distance | Inside `r ≤ 233`; icon at 32×32 |
-| Centre | Map canvas, marker | Full 468×468 canvas; the corners are masked by the round panel |
-| Bottom arc | Remaining distance · ETA · battery · link | Two lines, ≥ 4 px apart |
+| Top pill | Next maneuver badge + distance, instruction below | Centred; width from the chord of the circle at that height, so it fits inside `r ≤ 233` at any panel size |
+| Centre | Map canvas, marker | Full canvas; the corners are masked by the round panel. The marker sits at the panel centre, the one place both pills leave clear |
+| Bottom pill | Remaining distance · ETA · link state | Centred; two lines; the off-route warning replaces the state line |
+
+The pills are deliberately **not** full-width bars. A bar at `y = 0` puts its
+corners outside the disc: on a 468 px panel the usable half-width at `y = 22` is
+only 99 px, so a left-aligned glyph at `x = 12` is not displayed at all. Every
+HUD element is centred and its width is computed from
+`sqrt(r² − dy²)` at its own height. The desktop simulator masks the frame with
+the same disc before writing a PNG, so a frame that looks right in `out/` is a
+frame the watch can actually show.
 
 ### 5.3 Geo maths
 

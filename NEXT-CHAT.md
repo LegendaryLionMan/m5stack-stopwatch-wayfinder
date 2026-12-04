@@ -8,6 +8,88 @@ session you are in is rooted there.
 **The phone half of the link is built, checked and ready to run. The session
 itself still needs the phone plugged back in.**
 
+## This session: a full review, and the fixes that came out of it
+
+The project had no version control. It has one now, and the review started
+from a baseline commit so every change below can be read as a diff:
+
+| Commit | What it holds |
+|---|---|
+| `5f12bf5` | Baseline: the project exactly as reviewed |
+| `5debcf7` | Core + firmware: the shipping-blocking defects |
+| `babc01c` | Android: the defects that would break a real BLE session |
+| `cdccfc4` | The round-panel HUD redesign |
+
+Four independent read-only reviews (Android, firmware, core/protocol/simulator,
+tools/docs) produced 48 findings. The ones that were fixed:
+
+**The watch was rebuilding the map on every loop iteration.** `on_tick` called
+`face_.set_route(...)` unconditionally, which re-allocated the composite, copied
+1.75 MB and invalidated the whole screen — hundreds of times a second. Route,
+visibility, marker and every HUD label are now change-detected.
+
+**The HUD was laid out for a square and the panel is round.** The bars sat at
+`y=0` and `y=panel_h-height`, so on a 468 px display the manoeuvre glyph and the
+distance were entirely outside the visible disc and the state name lost its
+first 90 px. The desktop simulator drew a square with no mask, so its frames
+looked fine and hid all of it. The HUD is now two centred pills sized from the
+chord of the circle, the manoeuvre is a drawn arrow badge rather than the ASCII
+characters `<` `>` `^`, and the simulator masks everything outside the disc.
+
+**The frame reader could wedge the link.** It accepted any version and any
+length, so a corrupt length made it wait for 64 KB and grow its buffer without
+bound. It now rejects the header, reports `TPATH_ERR_BAD_VERSION` /
+`TPATH_ERR_BAD_LENGTH`, and resynchronises over the whole junk run.
+
+**Chunk accounting counted retransmissions twice**, so a duplicate plus a lost
+chunk looked complete — and the basemap CRC was then computed over more bytes
+than the allocation held. Both the model and the app now use the header's chunk
+count and a seen-bitmap.
+
+**A second basemap arriving during a decode freed buffers the worker was
+reading.** The watch now refuses it and says so.
+
+**The polyline decoder's result was discarded**, so a malformed route still
+raised `ROUTE_READY` and drew a truncated line.
+
+**The phone issued three GATT operations back to back** (CCCD write, STATUS
+read, HELLO write). The stack refuses a second operation while one is open, and
+a refused write was dropped from the outbox — so the watch could never handshake
+and the session died silently. Each step now waits for the previous callback,
+`flush()` claims the frame in the same critical section that peeked at the
+queue, and a refused frame is retried instead of dropped.
+
+**`SET_VIEW` reached the model and stopped there**, so the watch stayed
+north-up however the phone asked. **The 16-byte STATUS payload was parsed as a
+STATE frame**, so `has_route`/`has_basemap`/`route_id` were read as
+reason/battery/rssi/uptime. **A null intent on a system restart never called
+`startForeground()`** and Android killed the process.
+
+## Still open — not fixed in this session
+
+- The phone implements none of the documented BLE reliability model: no ACK
+  handling, no credit window, no retransmission timer, while
+  `BLE_PROTOCOL.md:558` promises an RTO of 500 ms and 3 attempts. Either
+  implement it or correct the document.
+- The watch never publishes `STATUS` (`device_ble.cpp` sets it to `""` once),
+  so the phone's reconnect-resume path is dead; and `nav_app.cpp` clears the
+  route on connect even though the pixels stay on screen.
+- The watch sends a `PING`, which is a phone→watch type, and never answers a
+  `PING` with a `PONG`. The liveness probe violates the protocol in both
+  directions.
+- The C++ codec is never compared with the normative vectors — only the Kotlin
+  one is. Reordering two same-width fields in the header would keep every
+  `static_assert`, every vector and the Kotlin check green while silently
+  changing what the watch speaks. Add `offsetof` asserts to the header and a
+  C++ vector check to `verify.sh`.
+- The model still keeps its own copy of the whole JPEG in internal DRAM, on top
+  of the transport's PSRAM copy.
+- `phone_session.py` can print four PASS lines with an empty watch log: the
+  needles are only searched in the phone's log. Make it fail when the watch
+  log has no `[nav]`/`[ble]` lines.
+- The Android UI is still three text fields and a log: no map, no destination
+  picker, and the API key is asked on every launch.
+
 ## Where things stand
 
 Everything below was done and verified on real hardware in the previous
@@ -73,16 +155,20 @@ one command away from the run.
 8. **The app can run a session without a Google API key.** Without one it
    generates the route, draws the basemap as a JPEG on the phone and walks
    the position along the route: `OfflineRoute` (pure Kotlin geometry) and
-   `OfflineProvider` (the bitmap). It mirrors `tools/fake_phone.py`'s
-   synthetic provider exactly, so the watch sees the same session shape that
-   has already been proven over real BLE. **The Google path is untouched** —
-   typing a key into the app still uses the real Routes and Static Maps APIs,
-   and the key still never leaves the phone.
-9. **That geometry is machine-checked against the desktop reference**:
-   `tools/check_offline_route.py` compares the polyline byte for byte (and
-   its round trip through the reference decoder), the distances, the
-   bearings, the route bounds and the padded map bounds: 351 checks. Wired
-   into `verify.sh` as "the offline route matches the desktop reference".
+   `OfflineProvider` (the bitmap). **The Google path is untouched** — typing a
+   key into the app still uses the real Routes and Static Maps APIs, and the
+   key still never leaves the phone.
+9. **That geometry is machine-checked**: `tools/check_offline_route.py`
+   re-encodes the Kotlin's own points with an independent Python
+   implementation and compares the polyline byte for byte, its round trip
+   through the reference decoder, the distances, the bearings, the route
+   bounds and the padded map bounds: 351 checks.
+   **What that does not prove:** it validates the *encoder and the maths*, not
+   the route *shape*. The reference is built from the Kotlin's own output, and
+   `tools/fake_phone.py`'s synthetic provider uses fixed legs (115 points)
+   while `OfflineRoute.kt` scales its legs to the requested endpoints (~160
+   points), so the two do not produce the same route. An earlier version of
+   this file claimed they mirror each other exactly; they do not.
 10. **`tools/phone_session.py`** drives the whole run: it grants the
     permissions, fills the app's form from a UI dump, presses "Start
     navigation", and captures the watch's serial log (COM3, **unfiltered**)

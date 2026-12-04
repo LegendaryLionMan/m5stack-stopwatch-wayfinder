@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""check_offline_route.py — the offline route must match the desktop reference.
+"""check_offline_route.py — the offline route's maths must match the reference.
 
 The Android app can run a navigation session without the Google APIs: it
 generates the route, draws the basemap and walks the position along the route
-itself. That geometry has to be identical to the desktop reference
-(`tools/fake_phone.py`), because that is the implementation which has already
-driven a real watch over real BLE. A sign error in the polyline encoder, a
-different distance or a different padded map frame would all show up on the
-watch as a route that is drawn in the wrong place.
+itself. A sign error in the polyline encoder, a different distance or a
+different padded map frame would all show up on the watch as a route that is
+drawn in the wrong place, so the formulas are checked against an independent
+Python implementation of the same maths.
+
+What this does NOT check: the route *shape*. The reference points are read
+back from the Kotlin checker's own output, so this proves the encoder, the
+decoder round trip, the distances, the bearings and the bounds agree — it does
+not prove the generated route matches `tools/fake_phone.py`'s synthetic
+provider. The two use different legs (fixed 115 points versus legs scaled to
+the requested endpoints), so they are not the same route.
 
 The check compares, for the same points:
 
@@ -19,12 +25,14 @@ The check compares, for the same points:
 
     python tools/check_offline_route.py <offlinecheck.jar>
 
-The jar is built by verify.sh from the Kotlin sources.
+The jar is built by verify.sh from the Kotlin sources. Set JAVA to use a
+specific JVM; it defaults to whatever `java` is on PATH.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -44,8 +52,9 @@ TOLERANCE_DEG = 0.01
 
 
 def run_kotlin(jar: Path) -> dict:
+    java = os.environ.get("JAVA", "java")
     result = subprocess.run(
-        ["java", "-jar", str(jar)],
+        [java, "-jar", str(jar)],
         capture_output=True,
         text=True,
         timeout=120,

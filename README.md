@@ -95,7 +95,7 @@ python3 tools/fake_phone.py --port 5555 --provider google --api-key "$GOOGLE_MAP
 | **`tools/ble_smoke_test.py`** | The host-side phone over **real BLE**: drives an actual watch |
 | **`tools/nav_demo.py`** | Renders the navigation face: runs the phone → watch loop on the desktop, writes the 468×468 frames and asserts the states |
 | **`tools/phone_session.py`** | The **Android** app over real BLE: drives the app on an attached phone against an actual watch, with the watch's serial log open at the same time |
-| **`tools/check_offline_route.py`** | Checks the route the app generates itself against the desktop reference, byte for byte |
+| **`tools/check_offline_route.py`** | Checks the encoder, distances, bearings and bounds of the route the app generates itself against an independent Python implementation |
 | **`tests/`** | Unit tests for the core |
 | **`firmware/`** | The ESP32 firmware sources and the integration guide |
 | **`android/`** | The Android companion app |
@@ -205,7 +205,7 @@ geometry, not credentials.
 | The firmware type-checks | The ESP32 sources compile against stub headers, so there are no syntax or type errors |
 | The firmware's own JPEG decoder runs on the desktop | The watch's real TJpgDec path is compiled and compared against libjpeg pixel by pixel, so a decoder that only works in the simulator cannot slip through |
 | The Kotlin codec matches the C header | The Android app and the watch produce **byte-identical** frames |
-| The app's generated route matches the desktop reference | The route the phone generates without a Google API key is byte-identical to the one that has already driven a real watch |
+| The app's generated route matches the reference maths | The polyline encoder, the decoder round trip, the distances, the bearings and the bounds of the route the phone generates without a Google API key agree with an independent implementation. It does **not** prove the route shape matches `tools/fake_phone.py` — the two build different routes |
 | The end-to-end session | The phone and the watch complete a real session, in two scenarios |
 
 ### What has been verified on real hardware
