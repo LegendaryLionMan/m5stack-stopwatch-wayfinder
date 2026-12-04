@@ -68,6 +68,10 @@ public:
 
     bool ready() const { return root_ != nullptr; }
     lv_obj_t * root() const { return root_; }
+    /// The panel size read from the display at create() time. Zero until the
+    /// face exists; callers must not assume 466 or 468.
+    int panel_width() const { return panel_w_; }
+    int panel_height() const { return panel_h_; }
     /// True while the screen should be shown instead of the watch face.
     bool visible() const { return visible_; }
     void set_visible(bool visible);
@@ -92,6 +96,7 @@ private:
     void layout_map();
     void draw_marker_bitmap();
     void update_marker_position();
+    void hide_marker();
 
     lv_obj_t * root_ = nullptr;
     lv_obj_t * map_ = nullptr;     // lv_image holding the composite buffer
@@ -111,11 +116,20 @@ private:
     int map_h_ = 0;
     geo::Bounds map_bounds_{};
     std::vector<geo::PointE7> route_;
+    geo::Bounds route_bounds_seen_{};
     bool geometry_only_ = false;
     bool has_basemap_ = false;
 
     uint16_t * marker_bitmap_ = nullptr;
     static constexpr int kMarkerSize = 24;
+    // Cached widget state, so a repeated call with the same values does not
+    // invalidate anything.
+    bool marker_shown_ = false;
+    int marker_x_ = 0;
+    int marker_y_ = 0;
+    int map_offset_x_ = 0;
+    int map_offset_y_ = 0;
+    bool off_route_shown_ = false;
 
     geo::PointE7 position_{};
     double bearing_deg_ = 0.0;

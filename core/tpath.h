@@ -47,10 +47,17 @@ public:
     void feed(const std::vector<uint8_t> & data) { feed(data.data(), data.size()); }
     bool next(Frame & out);
     size_t buffered() const { return buf_.size(); }
-    void reset() { buf_.clear(); }
+    void reset() { buf_.clear(); last_error_ = 0; }
+
+    /// The last framing error the reader hit (TPATH_ERR_BAD_VERSION or
+    /// TPATH_ERR_BAD_LENGTH), or 0. A malformed header is skipped rather than
+    /// waited for, so the link recovers; the transport can report the code.
+    uint16_t last_error() const { return last_error_; }
+    void clear_error() { last_error_ = 0; }
 
 private:
     std::vector<uint8_t> buf_;
+    uint16_t last_error_ = 0;
 };
 
 // --- message payloads (plain old data, no packed structs leak out) --------

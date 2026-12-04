@@ -78,6 +78,22 @@ void describe_image(lv_image_dsc_t * dsc, uint16_t * pixels, int w, int h)
     dsc->reserved_2 = nullptr;
 }
 
+/// Write a label only when its text actually changes.
+///
+/// `lv_label_set_text` invalidates the label even for an identical string, and
+/// the HUD is refreshed from on_tick on every loop iteration.
+void set_text_if_changed(lv_obj_t * label, const char * text)
+{
+    if (label == nullptr || text == nullptr) {
+        return;
+    }
+    const char * current = lv_label_get_text(label);
+    if (current != nullptr && std::strcmp(current, text) == 0) {
+        return;
+    }
+    lv_label_set_text(label, text);
+}
+
 const char * maneuver_name(uint8_t maneuver)
 {
     switch (maneuver) {
@@ -281,10 +297,21 @@ void NavFace::destroy()
     map_w_ = 0;
     map_h_ = 0;
     has_basemap_ = false;
+    // The cached widget state belongs to objects that no longer exist.
+    visible_ = false;
+    marker_shown_ = false;
+    off_route_shown_ = false;
+    map_offset_x_ = 0;
+    map_offset_y_ = 0;
 }
 
 void NavFace::set_visible(bool visible)
 {
+    if (visible == visible_) {
+        // Nothing changed. Re-issuing move_foreground would invalidate the
+        // whole screen, and on_tick runs on every loop iteration.
+        return;
+    }
     visible_ = visible;
     if (root_ == nullptr) {
         return;
@@ -318,6 +345,26 @@ bool NavFace::set_basemap(uint16_t * pixels, int w, int h,
 void NavFace::set_route(const std::vector<geo::PointE7> & route,
                         const geo::Bounds & bounds, bool geometry_only)
 {
+    // on_tick calls this every loop iteration. Rebuilding the composite and
+    // invalidating the map each time means a 1.75 MB memcpy plus a full
+    // PSRAM-backed redraw per iteration, so only rebuild when something the
+    // map layer depends on actually changed.
+    const bool unchanged =
+        geometry_only == geometry_only_ &&
+        route.size() == route_.size() &&
+        bounds.valid == route_bounds_seen_.valid &&
+        bounds.south == route_bounds_seen_.south &&
+        bounds.north == route_bounds_seen_.north &&
+        bounds.west == route_bounds_seen_.west &&
+        bounds.east == route_bounds_seen_.east &&
+        (route.empty() ||
+         std::memcmp(route.data(), route_.data(),
+                     route.size() * sizeof(geo::PointE7)) == 0);
+    if (unchanged) {
+        return;
+    }
+    route_bounds_seen_ = bounds;
+
     route_ = route;
     geometry_only_ = geometry_only;
     if (!has_basemap_ && bounds.valid) {
@@ -471,13 +518,13 @@ void NavFace::update_marker_position()
         return;
     }
     if (!position_valid_ || map_w_ <= 0 || map_h_ <= 0) {
-        lv_obj_set_hidden(marker_, true);
+        hide_marker();
         return;
     }
     int mx = 0;
     int my = 0;
     if (!geo::project_e7(map_bounds_, map_w_, map_h_, position_, &mx, &my)) {
-        lv_obj_set_hidden(marker_, true);
+        hide_marker();
         return;
     }
 
@@ -502,8 +549,13 @@ void NavFace::update_marker_position()
         } else {
             offset_y = std::max(panel_h_ - map_h_, std::min(0, offset_y));
         }
-        lv_image_set_offset_x(map_, offset_x);
-        lv_image_set_offset_y(map_, offset_y);
+        // Setting the same offset again would invalidate the whole map.
+        if (offset_x != map_offset_x_ || offset_y != map_offset_y_) {
+            lv_image_set_offset_x(map_, offset_x);
+            lv_image_set_offset_y(map_, offset_y);
+            map_offset_x_ = offset_x;
+            map_offset_y_ = offset_y;
+        }
         sx = mx + offset_x;
         sy = my + offset_y;
     } else {
@@ -513,9 +565,27 @@ void NavFace::update_marker_position()
         sx = (mx * scale) / 256;
         sy = (my * scale) / 256;
     }
-    lv_obj_set_pos(marker_, sx - kMarkerSize / 2, sy - kMarkerSize / 2);
-    lv_obj_set_hidden(marker_, false);
-    lv_obj_move_foreground(marker_);
+
+    const int px = sx - kMarkerSize / 2;
+    const int py = sy - kMarkerSize / 2;
+    if (!marker_shown_ || px != marker_x_ || py != marker_y_) {
+        lv_obj_set_pos(marker_, px, py);
+        marker_x_ = px;
+        marker_y_ = py;
+    }
+    if (!marker_shown_) {
+        lv_obj_set_hidden(marker_, false);
+        lv_obj_move_foreground(marker_);
+        marker_shown_ = true;
+    }
+}
+
+void NavFace::hide_marker()
+{
+    if (marker_ != nullptr && marker_shown_) {
+        lv_obj_set_hidden(marker_, true);
+    }
+    marker_shown_ = false;
 }
 
 void NavFace::update_hud(const nav::Model & model)
@@ -523,34 +593,38 @@ void NavFace::update_hud(const nav::Model & model)
     if (root_ == nullptr) {
         return;
     }
+    // on_tick runs on every loop iteration and lv_label_set_text invalidates
+    // the label even when the string is unchanged, so only write on a change.
     const nav::StepInfo * step = model.next_step();
     if (step != nullptr) {
-        lv_label_set_text(icon_, maneuver_symbol(step->maneuver));
+        set_text_if_changed(icon_, maneuver_symbol(step->maneuver));
         const double d = model.distance_to_next_step_m();
-        lv_label_set_text(distance_, geo::format_distance_m(d < 0 ? 0 : d).c_str());
-        lv_label_set_text(instruction_,
-                          step->text.empty() ? maneuver_name(step->maneuver)
-                                             : step->text.c_str());
+        set_text_if_changed(distance_,
+                            geo::format_distance_m(d < 0 ? 0 : d).c_str());
+        set_text_if_changed(instruction_, step->text.empty()
+                                            ? maneuver_name(step->maneuver)
+                                            : step->text.c_str());
     } else {
-        lv_label_set_text(icon_, "-");
-        lv_label_set_text(distance_, "--");
-        lv_label_set_text(instruction_, "waiting for a route");
+        set_text_if_changed(icon_, "-");
+        set_text_if_changed(distance_, "--");
+        set_text_if_changed(instruction_, "waiting for a route");
     }
-    lv_label_set_text(remaining_, geo::format_distance_m(model.remaining_m()).c_str());
-    lv_label_set_text(eta_, geo::format_duration_s(model.eta_s()).c_str());
+    set_text_if_changed(remaining_,
+                        geo::format_distance_m(model.remaining_m()).c_str());
+    set_text_if_changed(eta_, geo::format_duration_s(model.eta_s()).c_str());
 
     char line[96];
     std::snprintf(line, sizeof(line), "%s   %s",
                   nav::state_name(model.state()),
                   step ? maneuver_name(step->maneuver) : "-");
-    lv_label_set_text(status_, line);
+    set_text_if_changed(status_, line);
 
-    if (model.off_route(60.0)) {
-        lv_obj_set_style_text_color(status_, lv_color_hex(0xFF6B35),
-                                     LV_PART_MAIN);
-    } else {
-        lv_obj_set_style_text_color(status_, lv_color_hex(0x9AA4B8),
-                                     LV_PART_MAIN);
+    const bool off_route = model.off_route(60.0);
+    if (off_route != off_route_shown_) {
+        lv_obj_set_style_text_color(
+            status_, lv_color_hex(off_route ? 0xFF6B35 : 0x9AA4B8),
+            LV_PART_MAIN);
+        off_route_shown_ = off_route;
     }
 }
 

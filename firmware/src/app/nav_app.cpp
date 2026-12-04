@@ -18,6 +18,26 @@ namespace {
 
 bool s_session_active = false;
 
+/// A short human-readable line for an ERROR frame.
+const char * error_text(uint16_t code)
+{
+    switch (code) {
+    case TPATH_ERR_BAD_MAGIC: return "bad magic";
+    case TPATH_ERR_BAD_VERSION: return "bad protocol version";
+    case TPATH_ERR_BAD_LENGTH: return "bad length";
+    case TPATH_ERR_UNKNOWN_TYPE: return "unknown message type";
+    case TPATH_ERR_CRC: return "the CRC did not match";
+    case TPATH_ERR_NO_MEMORY: return "out of memory";
+    case TPATH_ERR_JPEG_DECODE: return "the basemap could not be decoded";
+    case TPATH_ERR_POLYLINE: return "the polyline could not be decoded";
+    case TPATH_ERR_SEQUENCE: return "a sequence number is out of range";
+    case TPATH_ERR_TIMEOUT: return "the transfer was incomplete";
+    case TPATH_ERR_STATE: return "the watch is not in a state to accept that";
+    case TPATH_ERR_UNSUPPORTED: return "unsupported";
+    default: return "the watch rejected a frame";
+    }
+}
+
 /// The JPEG decode worker. Runs on Core 0 so the UI and the BLE task on
 /// Core 1 never wait for a 1.75 MB decode.
 void decode_task(void * arg)
@@ -163,6 +183,13 @@ void NavApp::on_ble_frame(const tpath::Frame & frame)
         route_decode_ms_ = millis() - route_decode_start_ms_;
         send_route_ready();
     }
+    // The model refuses frames it cannot use (a bad chunk index, a polyline
+    // that will not decode, a truncated object). Say so instead of going quiet:
+    // a silent watch leaves the phone waiting with no idea what went wrong.
+    const uint16_t err = model_.take_error_event();
+    if (err != 0) {
+        send_error(err, error_text(err));
+    }
     // BASEMAP_READY is raised by the model once the JPEG has been decoded
     // into pixels, not when the CRC passed: the phone must not be told the
     // map is ready while the screen is still empty.
@@ -201,6 +228,17 @@ void NavApp::handle_basemap_begin(const tpath::Frame & frame)
     if (!tpath::parse_basemap_begin(frame, b)) {
         return;
     }
+    // The decode worker reads jpeg_buffer_ and writes decoded_ on Core 0. If a
+    // second basemap arrived while it was running, freeing either buffer here
+    // would be a use-after-free. Refuse the new object instead: the map that
+    // is already on screen stays valid and the phone is told why.
+    if (decode_requested_ || decode_busy_) {
+        basemap_rejected_ = true;
+        Serial.println("[nav] a basemap arrived while one was still decoding");
+        send_error(TPATH_ERR_STATE, "a basemap is still decoding");
+        return;
+    }
+    basemap_rejected_ = false;
     if (jpeg_buffer_ != nullptr) {
         heap_caps_free(jpeg_buffer_);
         jpeg_buffer_ = nullptr;
@@ -208,6 +246,9 @@ void NavApp::handle_basemap_begin(const tpath::Frame & frame)
     jpeg_capacity_ = b.jpeg_len;
     jpeg_expected_ = b.jpeg_len;
     jpeg_received_ = 0;
+    jpeg_chunk_count_ = 0;
+    jpeg_chunks_seen_ = 0;
+    jpeg_seen_.clear();
     map_id_ = b.map_id;
     map_crc_ = b.crc16;
     map_w_ = b.width;
@@ -232,6 +273,7 @@ void NavApp::handle_basemap_begin(const tpath::Frame & frame)
         if (jpeg_buffer_ == nullptr) {
             Serial.println("[nav] no memory for the basemap");
             jpeg_capacity_ = 0;
+            send_error(TPATH_ERR_NO_MEMORY, "no memory for the basemap");
         }
     }
 }
@@ -245,7 +287,17 @@ void NavApp::handle_basemap_chunk(const tpath::Frame & frame)
     if (!tpath::parse_chunk(frame, index, count, data, len)) {
         return;
     }
-    if (jpeg_buffer_ == nullptr) {
+    if (basemap_rejected_ || jpeg_buffer_ == nullptr) {
+        return;
+    }
+    if (count == 0 || index >= count) {
+        send_error(TPATH_ERR_BAD_LENGTH, "a chunk index is out of range");
+        return;
+    }
+    if (jpeg_chunk_count_ == 0) {
+        jpeg_chunk_count_ = count;
+        jpeg_seen_.assign((static_cast<size_t>(count) + 7u) / 8u, 0);
+    } else if (count != jpeg_chunk_count_) {
         return;
     }
     const size_t offset = static_cast<size_t>(index) * TPATH_MAX_CHUNK_PAYLOAD;
@@ -253,6 +305,16 @@ void NavApp::handle_basemap_chunk(const tpath::Frame & frame)
         return;
     }
     std::memcpy(jpeg_buffer_ + offset, data, len);
+
+    // Retransmission is normal, so a plain byte counter cannot tell a complete
+    // object from one that lost a chunk and duplicated another.
+    const size_t byte = index / 8u;
+    const uint8_t mask = static_cast<uint8_t>(1u << (index % 8u));
+    if ((jpeg_seen_[byte] & mask) != 0) {
+        return;
+    }
+    jpeg_seen_[byte] = static_cast<uint8_t>(jpeg_seen_[byte] | mask);
+    ++jpeg_chunks_seen_;
     jpeg_received_ += len;
 }
 
@@ -267,22 +329,37 @@ void NavApp::handle_basemap_end(const tpath::Frame & frame)
     std::memcpy(&crc, frame.payload.data() + 4, 2);
     (void)id;
 
-    if (jpeg_buffer_ == nullptr || jpeg_received_ < jpeg_expected_) {
-        Serial.println("[nav] the basemap transfer was incomplete");
-        send_error(TPATH_ERR_CRC, "the basemap transfer was incomplete");
+    if (basemap_rejected_) {
+        basemap_rejected_ = false;
         return;
     }
-    const uint16_t computed =
-        tpath_crc16(jpeg_buffer_, jpeg_received_);
+    if (jpeg_buffer_ == nullptr ||
+        jpeg_chunk_count_ == 0 ||
+        jpeg_chunks_seen_ != jpeg_chunk_count_ ||
+        jpeg_received_ != jpeg_expected_) {
+        Serial.println("[nav] the basemap transfer was incomplete");
+        send_error(TPATH_ERR_TIMEOUT, "the basemap transfer was incomplete");
+        return;
+    }
+    // Exactly the announced length: counting duplicates used to make this read
+    // past the end of the allocation.
+    const uint16_t computed = tpath_crc16(jpeg_buffer_, jpeg_expected_);
     if (computed != crc) {
         Serial.printf("[nav] basemap CRC %04x != %04x\n", computed, crc);
         send_error(TPATH_ERR_CRC, "the basemap CRC did not match");
         return;
     }
 
-    // Allocate the RGB565 destination and hand the job to the worker.
-    const int w = map_w_ > 0 ? map_w_ : 468;
-    const int h = map_h_ > 0 ? map_h_ : 468;
+    // Allocate the RGB565 destination and hand the job to the worker. The
+    // panel size is whatever the display reported at runtime: never assume
+    // 466 or 468.
+    const int w = map_w_ > 0 ? map_w_ : face_.panel_width();
+    const int h = map_h_ > 0 ? map_h_ : face_.panel_height();
+    if (w <= 0 || h <= 0) {
+        Serial.println("[nav] the panel size is unknown");
+        send_error(TPATH_ERR_STATE, "the panel size is unknown");
+        return;
+    }
     if (decoded_ != nullptr) {
         heap_caps_free(decoded_);
         decoded_ = nullptr;
@@ -291,6 +368,7 @@ void NavApp::handle_basemap_end(const tpath::Frame & frame)
         heap_caps_malloc(hw::rgb565_bytes(w, h), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (decoded_ == nullptr) {
         Serial.println("[nav] no memory for the decoded basemap");
+        send_error(TPATH_ERR_NO_MEMORY, "no memory for the decoded basemap");
         return;
     }
     decoded_w_ = w;
@@ -303,23 +381,29 @@ bool NavApp::take_decode_request()
     if (!decode_requested_) {
         return false;
     }
+    // Flip both flags together so the BLE task never sees a window where the
+    // job was taken but not yet marked as running.
     decode_requested_ = false;
+    decode_busy_ = true;
     return true;
 }
 
 void NavApp::run_decode_job()
 {
     const uint8_t * jpeg = jpeg_buffer_;
-    const size_t jpeg_len = jpeg_received_;
+    const size_t jpeg_len = jpeg_expected_;
     uint16_t * target = decoded_;
     const int w = decoded_w_;
     const int h = decoded_h_;
 
+    const uint32_t started_ms = millis();
     bool ok = false;
     if (jpeg != nullptr && target != nullptr && jpeg_len > 0) {
         ok = hw::decode_jpeg_rgb565(jpeg, jpeg_len, target, w, h);
     }
+    decode_ms_ = millis() - started_ms;
     decode_ok_ = ok;
+    decode_busy_ = false;
     decode_done_ = true;
 }
 
@@ -346,7 +430,7 @@ void NavApp::service_decode()
         send_error(TPATH_ERR_JPEG_DECODE, "the basemap could not be decoded");
         return;
     }
-    basemap_decode_ms_ = 25;  // measured by the worker in a later revision
+    basemap_decode_ms_ = decode_ms_;
     // The face adopts the PSRAM buffer: it must not be copied a second time,
     // and the face must not outlive the buffer it draws from.
     if (!face_.set_basemap(decoded_, decoded_w_, decoded_h_, map_bounds_)) {
@@ -368,8 +452,11 @@ void NavApp::send_hello_ack()
 {
     tpath::HelloAck ack;
     ack.proto_version = TPATH_PROTO_VERSION;
-    ack.accepted = 1;
-    ack.reason = TPATH_REJECT_OK;
+    // A refused handshake still gets an answer: the phone is told accepted=0
+    // and why, instead of waiting forever for a reply that never comes.
+    const bool accepted = model_.hello_accepted();
+    ack.accepted = accepted ? 1 : 0;
+    ack.reason = accepted ? TPATH_REJECT_OK : TPATH_REJECT_BAD_VERSION;
     ack.watch_caps = TPATH_WATCH_CAP_PSRAM_8MB | TPATH_WATCH_CAP_JPEG_DECODE |
                      TPATH_WATCH_CAP_RGB565 | TPATH_WATCH_CAP_ROUTE_GEOM |
                      TPATH_WATCH_CAP_STEP_ICONS;
@@ -446,6 +533,9 @@ void NavApp::on_tick(const AppContext & ctx)
     const bool navigating =
         state == nav::State::RouteReady || state == nav::State::BasemapLoading ||
         state == nav::State::Navigating || state == nav::State::Degraded;
+    // SET_VIEW reaches the model but used to stop there, so the watch stayed
+    // north-up however the phone asked it to draw.
+    face_.set_view_mode(model_.view_mode());
     face_.set_visible(navigating);
     face_.set_route(model_.route(), model_.route_bounds(),
                     model_.route_is_geometry_only());

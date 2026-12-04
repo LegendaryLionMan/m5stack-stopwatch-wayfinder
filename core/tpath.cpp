@@ -4,6 +4,15 @@
 
 #include <cstring>
 
+// The wire format is little-endian and this codec moves the packed structs
+// with memcpy, so the host has to be little-endian too. Both targets (ESP32-S3
+// and x86-64) are, but say so at compile time instead of assuming it.
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__)
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+              "TPATH/1 is little-endian on the wire; this codec memcpy's the "
+              "packed structs and therefore needs a little-endian host.");
+#endif
+
 namespace tpath {
 namespace {
 
@@ -30,10 +39,12 @@ bool get_pod(const std::vector<uint8_t> & v, size_t offset, T & out)
 
 size_t encode(const Frame & f, uint8_t * out, size_t cap)
 {
-    if (cap < TPATH_FRAME_HEADER_SIZE) {
+    if (f.payload.size() > TPATH_MAX_PAYLOAD) {
         return 0;
     }
-    if (f.payload.size() > TPATH_MAX_PAYLOAD) {
+    // The caller states how much room `out` has, so honour it: checking only
+    // the header size let a short buffer overflow on the payload memcpy.
+    if (cap < TPATH_FRAME_HEADER_SIZE + f.payload.size()) {
         return 0;
     }
     tpath_header_t h;
@@ -73,28 +84,51 @@ void FrameReader::feed(const uint8_t * data, size_t len)
 
 bool FrameReader::next(Frame & out)
 {
-    if (buf_.size() < TPATH_FRAME_HEADER_SIZE) {
-        return false;
+    for (;;) {
+        // Drop everything before the next plausible header. A link that lost a
+        // frame leaves junk behind, and skipping it in one pass costs far less
+        // than one byte per notification.
+        size_t start = 0;
+        while (start < buf_.size() && buf_[start] != TPATH_MAGIC) {
+            ++start;
+        }
+        if (start > 0) {
+            buf_.erase(buf_.begin(),
+                       buf_.begin() + static_cast<std::ptrdiff_t>(start));
+        }
+        if (buf_.size() < TPATH_FRAME_HEADER_SIZE) {
+            return false;
+        }
+
+        tpath_header_t h;
+        std::memcpy(&h, buf_.data(), sizeof(h));
+
+        // A header that cannot be ours is not worth waiting for. Without these
+        // two checks a corrupt length made the reader wait for up to 64 KB and
+        // grow its buffer without bound, wedging the link for good.
+        if (h.version != TPATH_PROTO_VERSION) {
+            last_error_ = TPATH_ERR_BAD_VERSION;
+            buf_.erase(buf_.begin());
+            continue;
+        }
+        if (h.length > TPATH_MAX_PAYLOAD) {
+            last_error_ = TPATH_ERR_BAD_LENGTH;
+            buf_.erase(buf_.begin());
+            continue;
+        }
+
+        const size_t total = TPATH_FRAME_HEADER_SIZE + h.length;
+        if (buf_.size() < total) {
+            return false;
+        }
+        out.type = h.type;
+        out.flags = h.flags;
+        out.seq = h.seq;
+        out.payload.assign(buf_.begin() + TPATH_FRAME_HEADER_SIZE,
+                           buf_.begin() + total);
+        buf_.erase(buf_.begin(), buf_.begin() + total);
+        return true;
     }
-    tpath_header_t h;
-    std::memcpy(&h, buf_.data(), sizeof(h));
-    if (h.magic != TPATH_MAGIC) {
-        // Desynchronised: drop one byte and try again. The sender will
-        // retransmit anything we lost.
-        buf_.erase(buf_.begin());
-        return false;
-    }
-    const size_t total = TPATH_FRAME_HEADER_SIZE + h.length;
-    if (buf_.size() < total) {
-        return false;
-    }
-    out.type = h.type;
-    out.flags = h.flags;
-    out.seq = h.seq;
-    out.payload.assign(buf_.begin() + TPATH_FRAME_HEADER_SIZE,
-                       buf_.begin() + total);
-    buf_.erase(buf_.begin(), buf_.begin() + total);
-    return true;
 }
 
 // --- builders --------------------------------------------------------------

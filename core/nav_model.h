@@ -47,6 +47,9 @@ struct StepInfo {
 struct BasemapInfo {
     bool valid = false;
     uint32_t map_id = 0;
+    /// The JPEG size the phone announced in BASEMAP_BEGIN. Chunks that would
+    /// write past it are rejected instead of growing the buffer.
+    uint32_t jpeg_len = 0;
     uint16_t width = 0;
     uint16_t height = 0;
     uint8_t zoom = 0;
@@ -97,6 +100,9 @@ public:
 
     State state() const { return state_; }
     bool has_route() const { return route_ready_; }
+    /// False when the phone's HELLO was refused (a version mismatch). The
+    /// watch still answers with HELLO_ACK, with accepted=0 and a reason.
+    bool hello_accepted() const { return hello_done_; }
     /// The route id the phone assigned, echoed back in ROUTE_READY.
     uint32_t route_id() const { return route_meta_.route_id; }
     /// True when the basemap does not contain the route, so the watch has to
@@ -161,6 +167,10 @@ public:
     bool take_basemap_ready_event();
     /// The handshake completed: the watch must send HELLO_ACK.
     bool take_hello_event();
+    /// A protocol error the transport must report to the phone as an ERROR
+    /// frame (TPATH_ERR_POLYLINE, TPATH_ERR_TIMEOUT, ...). One-shot; returns 0
+    /// when nothing is pending.
+    uint16_t take_error_event();
 
 private:
     void recompute_progress();
@@ -179,6 +189,12 @@ private:
     std::vector<geo::PointE7> route_;
     std::string polyline_text_;
     uint32_t polyline_received_ = 0;
+    /// Chunk bookkeeping. The phone may retransmit a chunk, so a plain byte
+    /// counter cannot tell a complete object from a duplicated-and-holed one:
+    /// `count` says how many chunks exist, the bitmap says which arrived.
+    uint16_t polyline_chunk_count_ = 0;
+    uint16_t polyline_chunks_seen_ = 0;
+    std::vector<uint8_t> polyline_seen_;
     geo::Bounds route_bounds_{};
     geo::Bounds display_bounds_{};
     double route_length_m_ = 0.0;
@@ -195,6 +211,9 @@ private:
     BasemapInfo basemap_{};
     std::vector<uint8_t> basemap_bytes_;
     uint32_t basemap_received_ = 0;
+    uint16_t basemap_chunk_count_ = 0;
+    uint16_t basemap_chunks_seen_ = 0;
+    std::vector<uint8_t> basemap_seen_;
     bool basemap_crc_ok_ = false;
 
     uint32_t now_ms_ = 0;
@@ -203,6 +222,7 @@ private:
     bool ev_route_ready_ = false;
     bool ev_basemap_ready_ = false;
     bool ev_hello_ = false;
+    uint16_t ev_error_ = 0;
 
     /// Configuration, mirrored from SET_OPTIONS.
     uint16_t offroute_m_ = 60;

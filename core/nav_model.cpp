@@ -141,13 +141,15 @@ bool Model::on_frame(const tpath::Frame & f)
 void Model::on_hello(const tpath::Hello & h)
 {
     // The watch is the responder of the handshake: HELLO arrives, the watch
-    // validates it and answers HELLO_ACK. A version mismatch is fatal.
+    // validates it and answers HELLO_ACK. A version mismatch is fatal, but the
+    // phone still gets an answer: the protocol requires HELLO_ACK with
+    // accepted=0 and a reason, and staying silent leaves it waiting forever.
     hello_done_ = (h.proto_version == TPATH_PROTO_VERSION);
+    ev_hello_ = true;
     if (!hello_done_) {
         state_ = State::Error;
         return;
     }
-    ev_hello_ = true;
     state_ = State::Handshake;
     update_state();
 }
@@ -158,6 +160,9 @@ void Model::clear_route()
     route_.clear();
     polyline_text_.clear();
     polyline_received_ = 0;
+    polyline_chunk_count_ = 0;
+    polyline_chunks_seen_ = 0;
+    polyline_seen_.clear();
     route_ready_ = false;
     geometry_only_ = false;
     no_basemap_ = false;
@@ -168,6 +173,9 @@ void Model::clear_route()
     basemap_ = BasemapInfo{};
     basemap_bytes_.clear();
     basemap_received_ = 0;
+    basemap_chunk_count_ = 0;
+    basemap_chunks_seen_ = 0;
+    basemap_seen_.clear();
     basemap_crc_ok_ = false;
     progress_m_ = 0.0;
     off_route_m_ = 0.0;
@@ -180,6 +188,9 @@ void Model::on_route_meta(const tpath::RouteMeta & m){
     route_.clear();
     polyline_text_.clear();
     polyline_received_ = 0;
+    polyline_chunk_count_ = 0;
+    polyline_chunks_seen_ = 0;
+    polyline_seen_.clear();
     route_ready_ = false;
     geometry_only_ = (m.flags & TPATH_ROUTE_FLAG_GEOMETRY_ONLY) != 0;
     no_basemap_ = (m.flags & TPATH_ROUTE_FLAG_NO_BASEMAP) != 0;
@@ -194,33 +205,73 @@ void Model::on_route_meta(const tpath::RouteMeta & m){
     update_state();
 }
 
-void Model::on_polyline_chunk(uint16_t index, uint16_t /*count*/,
+void Model::on_polyline_chunk(uint16_t index, uint16_t count,
                               const uint8_t * data, size_t len)
 {
-    // Chunks may arrive out of order only if the phone retransmits, in
-    // which case the text already holds this range. Accept duplicates.
+    // `count` is the number of chunks the object was split into, so a chunk
+    // with an index past it does not belong to this object at all.
+    if (count == 0 || index >= count) {
+        ev_error_ = TPATH_ERR_BAD_LENGTH;
+        return;
+    }
+    if (polyline_chunk_count_ == 0) {
+        polyline_chunk_count_ = count;
+        polyline_seen_.assign((static_cast<size_t>(count) + 7u) / 8u, 0);
+    } else if (count != polyline_chunk_count_) {
+        // A chunk from a different object: this one is still incomplete.
+        return;
+    }
     const size_t offset = static_cast<size_t>(index) * TPATH_MAX_CHUNK_PAYLOAD;
+    if (offset + len > route_meta_.polyline_len) {
+        ev_error_ = TPATH_ERR_BAD_LENGTH;
+        return;
+    }
     if (polyline_text_.size() < offset + len) {
         polyline_text_.resize(offset + len, '\0');
     }
     std::memcpy(&polyline_text_[offset], data, len);
+
+    // A retransmitted chunk must not be counted twice, or a duplicate plus a
+    // lost chunk looks complete while the text still has a hole in it.
+    const size_t byte = index / 8u;
+    const uint8_t mask = static_cast<uint8_t>(1u << (index % 8u));
+    if ((polyline_seen_[byte] & mask) != 0) {
+        return;
+    }
+    polyline_seen_[byte] = static_cast<uint8_t>(polyline_seen_[byte] | mask);
+    ++polyline_chunks_seen_;
     polyline_received_ += static_cast<uint32_t>(len);
 
-    if (route_meta_.polyline_len > 0 &&
-        polyline_received_ >= route_meta_.polyline_len) {
-        polyline_text_.resize(route_meta_.polyline_len);
-        geo::decode_polyline(polyline_text_, route_);
-        route_length_m_ = geo::polyline_length_m(route_);
-        const geo::Bounds b = geo::bounds_of(route_);
-        if (b.valid) {
-            route_bounds_ = b;
-            display_bounds_ = geo::pad_bounds(b, 0.08);
-        }
-        route_ready_ = true;
-        ev_route_ready_ = true;
-        recompute_steps();
-        recompute_progress();
+    if (polyline_chunks_seen_ < polyline_chunk_count_ ||
+        polyline_received_ != route_meta_.polyline_len) {
+        update_state();
+        return;
     }
+
+    polyline_text_.resize(route_meta_.polyline_len);
+    route_.clear();
+    const bool decoded = geo::decode_polyline(polyline_text_, route_);
+    if (!decoded || route_.size() < 2) {
+        // The decoder pushes points before it fails, so a rejected polyline
+        // would otherwise leave a truncated route that still reports
+        // ROUTE_READY and gets drawn.
+        route_.clear();
+        route_ready_ = false;
+        route_length_m_ = 0.0;
+        ev_error_ = TPATH_ERR_POLYLINE;
+        update_state();
+        return;
+    }
+    route_length_m_ = geo::polyline_length_m(route_);
+    const geo::Bounds b = geo::bounds_of(route_);
+    if (b.valid) {
+        route_bounds_ = b;
+        display_bounds_ = geo::pad_bounds(b, 0.08);
+    }
+    route_ready_ = true;
+    ev_route_ready_ = true;
+    recompute_steps();
+    recompute_progress();
     update_state();
 }
 
@@ -262,6 +313,7 @@ void Model::on_basemap_begin(const tpath::BasemapBegin & b)
 {
     basemap_.valid = false;
     basemap_.map_id = b.map_id;
+    basemap_.jpeg_len = b.jpeg_len;
     basemap_.width = b.width;
     basemap_.height = b.height;
     basemap_.zoom = b.zoom;
@@ -273,25 +325,61 @@ void Model::on_basemap_begin(const tpath::BasemapBegin & b)
     basemap_bytes_.clear();
     basemap_bytes_.reserve(b.jpeg_len);
     basemap_received_ = 0;
+    basemap_chunk_count_ = 0;
+    basemap_chunks_seen_ = 0;
+    basemap_seen_.clear();
     basemap_crc_ok_ = false;
     state_ = State::BasemapLoading;
     update_state();
 }
 
-void Model::on_basemap_chunk(uint16_t index, uint16_t /*count*/,
+void Model::on_basemap_chunk(uint16_t index, uint16_t count,
                              const uint8_t * data, size_t len)
 {
+    if (count == 0 || index >= count) {
+        ev_error_ = TPATH_ERR_BAD_LENGTH;
+        return;
+    }
+    if (basemap_chunk_count_ == 0) {
+        basemap_chunk_count_ = count;
+        basemap_seen_.assign((static_cast<size_t>(count) + 7u) / 8u, 0);
+    } else if (count != basemap_chunk_count_) {
+        return;
+    }
     const size_t offset = static_cast<size_t>(index) * TPATH_MAX_CHUNK_PAYLOAD;
+    if (offset + len > static_cast<size_t>(basemap_.jpeg_len)) {
+        ev_error_ = TPATH_ERR_BAD_LENGTH;
+        return;
+    }
     if (basemap_bytes_.size() < offset + len) {
         basemap_bytes_.resize(offset + len, 0);
     }
     std::memcpy(&basemap_bytes_[offset], data, len);
+
+    // Same rule as the polyline: a retransmission is not new data.
+    const size_t byte = index / 8u;
+    const uint8_t mask = static_cast<uint8_t>(1u << (index % 8u));
+    if ((basemap_seen_[byte] & mask) != 0) {
+        return;
+    }
+    basemap_seen_[byte] = static_cast<uint8_t>(basemap_seen_[byte] | mask);
+    ++basemap_chunks_seen_;
     basemap_received_ += static_cast<uint32_t>(len);
 }
 
 void Model::on_basemap_end(uint32_t /*map_id*/, uint16_t crc)
 {
-    basemap_crc_ok_ = tpath_crc16(basemap_bytes_.data(), basemap_bytes_.size()) == crc;
+    // The object is only whole when every chunk index arrived exactly once.
+    if (basemap_chunk_count_ == 0 ||
+        basemap_chunks_seen_ != basemap_chunk_count_) {
+        basemap_crc_ok_ = false;
+        ev_error_ = TPATH_ERR_TIMEOUT;
+        update_state();
+        return;
+    }
+    basemap_bytes_.resize(basemap_.jpeg_len);
+    basemap_crc_ok_ =
+        tpath_crc16(basemap_bytes_.data(), basemap_bytes_.size()) == crc;
     // The bytes arrived intact, but they are not a picture yet. The basemap
     // only becomes usable when the transport layer reports that it decoded
     // the JPEG, so the watch never claims to navigate with an empty screen.
@@ -402,6 +490,13 @@ bool Model::take_hello_event()
 {
     const bool v = ev_hello_;
     ev_hello_ = false;
+    return v;
+}
+
+uint16_t Model::take_error_event()
+{
+    const uint16_t v = ev_error_;
+    ev_error_ = 0;
     return v;
 }
 

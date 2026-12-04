@@ -97,4 +97,8 @@ inline void lv_image_set_inner_align(lv_obj_t *, lv_image_align_t) {}
 
 inline lv_obj_t * lv_label_create(lv_obj_t * parent) { (void)parent; return nullptr; }
 inline void lv_label_set_text(lv_obj_t *, const char *) {}
+/// LVGL returns the label's current text, or "" when it has none. The stub
+/// returns a stable empty string so callers that compare before writing
+/// (see set_text_if_changed in nav_face.cpp) behave the same as on device.
+inline const char * lv_label_get_text(const lv_obj_t *) { return ""; }
 inline void lv_label_set_long_mode(lv_obj_t *, lv_label_long_mode_t) {}

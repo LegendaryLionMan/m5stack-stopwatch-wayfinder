@@ -74,6 +74,14 @@ private:
     size_t jpeg_capacity_ = 0;
     size_t jpeg_received_ = 0;
     uint32_t jpeg_expected_ = 0;
+    /// Chunk bookkeeping. Retransmission is normal, so a byte counter alone
+    /// cannot tell a complete object from a holed one.
+    uint16_t jpeg_chunk_count_ = 0;
+    uint16_t jpeg_chunks_seen_ = 0;
+    std::vector<uint8_t> jpeg_seen_;
+    /// Set when a basemap was refused because one was still decoding; the
+    /// chunks and the END that follow are dropped.
+    bool basemap_rejected_ = false;
     uint32_t map_id_ = 0;
     uint16_t map_crc_ = 0;
     uint16_t map_w_ = 0;
@@ -82,8 +90,11 @@ private:
 
     // Set by the decode worker, picked up by on_tick.
     volatile bool decode_requested_ = false;
+    volatile bool decode_busy_ = false;
     volatile bool decode_done_ = false;
     volatile bool decode_ok_ = false;
+    /// How long the last decode actually took, measured by the worker.
+    volatile uint32_t decode_ms_ = 0;
     uint16_t * decoded_ = nullptr;
     int decoded_w_ = 0;
     int decoded_h_ = 0;
