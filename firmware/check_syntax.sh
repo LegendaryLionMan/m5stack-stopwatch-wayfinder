@@ -19,8 +19,10 @@ g++ -std=gnu++17 -fsyntax-only -Wall -Wextra \
     -I "$ROOT/core" \
     -I "$ROOT/firmware/src" \
     -I "$ROOT/firmware/stubs/template" \
+    "$ROOT/firmware/src/app/nav_config.cpp" \
     "$ROOT/firmware/src/hw/device_ble.cpp" \
     "$ROOT/firmware/src/hw/device_jpeg.cpp" \
+    "$ROOT/firmware/src/ui/nav_feedback.cpp" \
     "$ROOT/firmware/src/ui/nav_face.cpp" \
     "$ROOT/firmware/src/app/nav_app.cpp"
 

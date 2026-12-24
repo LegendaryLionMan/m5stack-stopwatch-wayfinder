@@ -60,42 +60,134 @@ class OfflineProvider(origin: LatLon, destination: LatLon) {
 
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.rgb(16, 18, 24))
+        // Light-mode motorcycle mini-navigator basemap palette.
+        canvas.drawColor(Color.rgb(237, 240, 246))
 
-        // A grid of "streets".
-        val street = Paint().apply {
-            color = Color.rgb(46, 50, 60)
+        // Subtle pale-green park blocks and a soft blue water band.
+        val parkPaint = Paint().apply {
+            color = Color.rgb(218, 236, 214)
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val park1 = android.graphics.Path().apply {
+            moveTo(36f * SCALE, 44f * SCALE)
+            lineTo(156f * SCALE, 28f * SCALE)
+            lineTo(172f * SCALE, 118f * SCALE)
+            lineTo(48f * SCALE, 134f * SCALE)
+            close()
+        }
+        val park2 = android.graphics.Path().apply {
+            moveTo(296f * SCALE, 252f * SCALE)
+            lineTo(424f * SCALE, 238f * SCALE)
+            lineTo(442f * SCALE, 344f * SCALE)
+            lineTo(308f * SCALE, 356f * SCALE)
+            close()
+        }
+        canvas.drawPath(park1, parkPaint)
+        canvas.drawPath(park2, parkPaint)
+
+        val waterPaint = Paint().apply {
+            color = Color.rgb(204, 226, 248)
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val water = android.graphics.Path().apply {
+            moveTo(0f, 392f * SCALE)
+            lineTo(140f * SCALE, 376f * SCALE)
+            lineTo(288f * SCALE, 412f * SCALE)
+            lineTo(size.toFloat(), 384f * SCALE)
+            lineTo(size.toFloat(), size.toFloat())
+            lineTo(0f, size.toFloat())
+            close()
+        }
+        canvas.drawPath(water, waterPaint)
+
+        // Secondary street grid (soft blue-gray casing + near-white fill).
+        val minorCasing = Paint().apply {
+            color = Color.rgb(212, 221, 235)
+            style = Paint.Style.STROKE
+            strokeWidth = 6f * SCALE
+            isAntiAlias = true
+        }
+        val minorFill = Paint().apply {
+            color = Color.rgb(248, 250, 252)
+            style = Paint.Style.STROKE
+            strokeWidth = 4f * SCALE
+            isAntiAlias = true
+        }
+        for (i in -1 until 16) {
+            val x = i * 32f * SCALE
+            canvas.drawLine(x, 0f, x - 44f * SCALE, size.toFloat(), minorCasing)
+        }
+        for (j in -1 until 16) {
+            val y = j * 32f * SCALE
+            canvas.drawLine(0f, y, size.toFloat(), y + 32f * SCALE, minorCasing)
+        }
+        for (i in -1 until 16) {
+            val x = i * 32f * SCALE
+            canvas.drawLine(x, 0f, x - 44f * SCALE, size.toFloat(), minorFill)
+        }
+        for (j in -1 until 16) {
+            val y = j * 32f * SCALE
+            canvas.drawLine(0f, y, size.toFloat(), y + 32f * SCALE, minorFill)
+        }
+
+        // Primary street grid (soft gray-blue casing + pure white fill).
+        val streetCasing = Paint().apply {
+            color = Color.rgb(198, 209, 226)
+            style = Paint.Style.STROKE
+            strokeWidth = 11f * SCALE
+            isAntiAlias = true
+        }
+        val streetFill = Paint().apply {
+            color = Color.WHITE
             style = Paint.Style.STROKE
             strokeWidth = 7f * SCALE
             isAntiAlias = true
         }
         for (i in -2 until 12) {
-            val x = i * 46f * SCALE
-            canvas.drawLine(x, 0f, x - 60f * SCALE, size.toFloat(), street)
+            val x = i * 64f * SCALE
+            canvas.drawLine(x, 0f, x - 60f * SCALE, size.toFloat(), streetCasing)
         }
         for (j in -2 until 12) {
-            val y = j * 46f * SCALE
-            canvas.drawLine(0f, y, size.toFloat(), y + 40f * SCALE, street)
+            val y = j * 64f * SCALE
+            canvas.drawLine(0f, y, size.toFloat(), y + 40f * SCALE, streetCasing)
+        }
+        for (i in -2 until 12) {
+            val x = i * 64f * SCALE
+            canvas.drawLine(x, 0f, x - 60f * SCALE, size.toFloat(), streetFill)
+        }
+        for (j in -2 until 12) {
+            val y = j * 64f * SCALE
+            canvas.drawLine(0f, y, size.toFloat(), y + 40f * SCALE, streetFill)
         }
 
         fun toPx(lat: Double, lon: Double): Pair<Float, Float> {
-            val x = ((lon - west) / (east - west) * (size - 60 * SCALE) + 30 * SCALE).toFloat()
-            val y = ((north - lat) / (north - south) * (size - 60 * SCALE) + 30 * SCALE).toFloat()
+            val x = ((lon - west) / (east - west) * (size - 1)).toFloat()
+            val y = ((north - lat) / (north - south) * (size - 1)).toFloat()
             return x to y
         }
 
         // The origin and the destination, for orientation.
-        val marker = Paint().apply {
+        val fillMarker = Paint().apply {
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val ringMarker = Paint().apply {
             style = Paint.Style.STROKE
-            strokeWidth = 4f * SCALE
+            strokeWidth = 3f * SCALE
             isAntiAlias = true
         }
         val (sx, sy) = toPx(points.first().latitude, points.first().longitude)
-        marker.color = Color.rgb(120, 200, 140)
-        canvas.drawCircle(sx, sy, 8f * SCALE, marker)
+        fillMarker.color = Color.WHITE
+        ringMarker.color = Color.rgb(22, 163, 74)
+        canvas.drawCircle(sx, sy, 8f * SCALE, fillMarker)
+        canvas.drawCircle(sx, sy, 8f * SCALE, ringMarker)
         val (ex, ey) = toPx(points.last().latitude, points.last().longitude)
-        marker.color = Color.rgb(240, 200, 120)
-        canvas.drawRect(ex - 7f * SCALE, ey - 7f * SCALE, ex + 7f * SCALE, ey + 7f * SCALE, marker)
+        fillMarker.color = Color.rgb(220, 38, 38)
+        ringMarker.color = Color.WHITE
+        canvas.drawCircle(ex, ey, 8f * SCALE, fillMarker)
+        canvas.drawCircle(ex, ey, 8f * SCALE, ringMarker)
 
         val out = java.io.ByteArrayOutputStream()
         if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) {

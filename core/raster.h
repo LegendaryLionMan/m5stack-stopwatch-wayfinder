@@ -9,6 +9,7 @@
 #ifndef TRIP_PATH_RASTER_H_
 #define TRIP_PATH_RASTER_H_
 
+#include <cstddef>
 #include <cstdint>
 
 namespace raster {
@@ -29,6 +30,15 @@ void fill_rect(uint16_t * buf, int w, int h, int x, int y, int rw, int rh,
 /// A filled circle.
 void fill_circle(uint16_t * buf, int w, int h, int cx, int cy, int r,
                  uint16_t colour);
+
+/// A filled triangle.
+void fill_triangle(uint16_t * buf, int w, int h, int x0, int y0, int x1, int y1,
+                   int x2, int y2, uint16_t colour);
+
+/// Draw a bold royal-blue route polyline with crisp white directional corner
+/// chevrons on significant bends. `scale` is 1 for ~468px maps, 2 for ~936px.
+void draw_route_with_chevrons(uint16_t * buf, int w, int h, const int * xs,
+                              const int * ys, size_t count, int scale = 1);
 
 /// A circle outline of the given thickness.
 void stroke_circle(uint16_t * buf, int w, int h, int cx, int cy, int r,

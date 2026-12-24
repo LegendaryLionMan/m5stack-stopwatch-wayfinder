@@ -346,8 +346,17 @@ class SyntheticProvider(Provider):
 
         s = self.BASEMAP_SCALE
         w = h = 468 * s
-        im = Image.new("RGB", (w, h), (16, 18, 24))
+        # Crisp light-mode map aesthetic matching the motorcycle mini-navigator.
+        im = Image.new("RGB", (w, h), (237, 240, 246))
         d = ImageDraw.Draw(im)
+
+        # Subtle pale-green park blocks and a soft blue river/water band.
+        d.polygon([(36 * s, 44 * s), (156 * s, 28 * s), (172 * s, 118 * s),
+                   (48 * s, 134 * s)], fill=(218, 236, 214))
+        d.polygon([(296 * s, 252 * s), (424 * s, 238 * s), (442 * s, 344 * s),
+                   (308 * s, 356 * s)], fill=(218, 236, 214))
+        d.polygon([(0, 392 * s), (140 * s, 376 * s), (288 * s, 412 * s),
+                   (w, 384 * s), (w, h), (0, h)], fill=(204, 226, 248))
 
         # The map is padded around the route so the watch can centre the
         # driver on it.
@@ -357,33 +366,48 @@ class SyntheticProvider(Provider):
             0.3)
         self.map_bounds = (south, west, north, east)
 
-        # A grid of "streets". The route is deliberately NOT baked in: this
-        # provider advertises ROUTE_GEOMETRY_ONLY, so the watch draws the
-        # route itself from the polyline and the two never disagree.
-        for i in range(-2, 12):
-            x = i * 46 * s
-            d.line([(x, 0), (x - 60 * s, h)], fill=(46, 50, 60), width=7 * s)
-        for j in range(-2, 12):
-            y = j * 46 * s
-            d.line([(0, y), (w, y + 40 * s)], fill=(46, 50, 60), width=7 * s)
+        # Secondary residential grid (casing then crisp near-white fill).
+        for i in range(-1, 16):
+            x = i * 32 * s
+            d.line([(x, 0), (x - 44 * s, h)], fill=(212, 221, 235), width=6 * s)
+        for j in range(-1, 16):
+            y = j * 32 * s
+            d.line([(0, y), (w, y + 32 * s)], fill=(212, 221, 235), width=6 * s)
+        for i in range(-1, 16):
+            x = i * 32 * s
+            d.line([(x, 0), (x - 44 * s, h)], fill=(248, 250, 252), width=4 * s)
+        for j in range(-1, 16):
+            y = j * 32 * s
+            d.line([(0, y), (w, y + 32 * s)], fill=(248, 250, 252), width=4 * s)
 
-        # The origin and destination markers, for orientation.
-        lats = [p[0] for p in route.points]
-        lons = [p[1] for p in route.points]
-        lat_span = max(1e-6, max(lats) - min(lats))
-        lon_span = max(1e-6, max(lons) - min(lons))
+        # Primary streets (soft gray-blue casing then pure white road fill).
+        # The route is deliberately NOT baked in: this provider advertises
+        # ROUTE_GEOMETRY_ONLY, so the watch draws the bold royal-blue route
+        # and white corner chevrons itself from the polyline.
+        for i in range(-2, 12):
+            x = i * 64 * s
+            d.line([(x, 0), (x - 60 * s, h)], fill=(198, 209, 226), width=11 * s)
+        for j in range(-2, 12):
+            y = j * 64 * s
+            d.line([(0, y), (w, y + 40 * s)], fill=(198, 209, 226), width=11 * s)
+        for i in range(-2, 12):
+            x = i * 64 * s
+            d.line([(x, 0), (x - 60 * s, h)], fill=(255, 255, 255), width=7 * s)
+        for j in range(-2, 12):
+            y = j * 64 * s
+            d.line([(0, y), (w, y + 40 * s)], fill=(255, 255, 255), width=7 * s)
 
         def to_px(lat: float, lon: float) -> tuple[int, int]:
-            x = int((lon - west) / (east - west) * (w - 60 * s) + 30 * s)
-            y = int((north - lat) / (north - south) * (h - 60 * s) + 30 * s)
+            x = int((lon - west) / (east - west) * (w - 1))
+            y = int((north - lat) / (north - south) * (h - 1))
             return x, y
 
         sx, sy = to_px(route.points[0][0], route.points[0][1])
         ex, ey = to_px(route.points[-1][0], route.points[-1][1])
         d.ellipse([sx - 8 * s, sy - 8 * s, sx + 8 * s, sy + 8 * s],
-                  outline=(120, 200, 140), width=4 * s)
-        d.rectangle([ex - 7 * s, ey - 7 * s, ex + 7 * s, ey + 7 * s],
-                    outline=(240, 200, 120), width=4 * s)
+                  fill=(255, 255, 255), outline=(22, 163, 74), width=3 * s)
+        d.ellipse([ex - 8 * s, ey - 8 * s, ex + 8 * s, ey + 8 * s],
+                  fill=(220, 38, 38), outline=(255, 255, 255), width=3 * s)
 
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=82)
@@ -497,8 +521,7 @@ class GoogleProvider(Provider):
             "scale": "2",
             "format": "jpeg",
             "maptype": "roadmap",
-            "colorscheme": "dark",
-            "path": "weight:4|color:0x2E9BFF|opacity:1.0|enc:" + route.polyline,
+            "path": "weight:6|color:0x1D63ED|opacity:1.0|enc:" + route.polyline,
             "visible": f"{south},{west}|{north},{east}",
             "key": self.api_key,
         }

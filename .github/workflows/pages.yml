@@ -1,0 +1,97 @@
+name: Deploy Owner Hub to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "quick-reference.html"
+      - "companion/**"
+      - "tools/branding.json"
+      - "tools/build_pages_hub.py"
+      - "04. Documentation/header-banner.png"
+      - "docs/header-banner*.png"
+      - "04. Documentation/DEVELOPMENT.md"
+      - "04. Documentation/firmware-selector.html"
+      - "tools/build_wasm_sim.py"
+      - "tools/wasm_simulator_template.html"
+      - "project-status.json"
+      - ".github/workflows/pages.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-pages:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download latest verified firmware binaries & checksums for ESP Web Tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p .tmp/pages-firmware
+          rc=0
+          latest_tag="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>.tmp/release-err.log)" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            if grep -q "404" .tmp/release-err.log; then
+              echo "No published GitHub Release yet; staging Owner Hub without firmware binaries."
+              exit 0
+            fi
+            cat .tmp/release-err.log >&2
+            exit 1
+          fi
+          assets="$(gh release view "$latest_tag" --repo "$GH_REPO" --json assets --jq '.assets[].name')"
+          if ! echo "$assets" | grep -q -- '-merged\.bin$'; then
+            echo "Release $latest_tag has no *-merged.bin assets; staging Owner Hub without firmware binaries."
+            exit 0
+          fi
+          gh release download "$latest_tag" --repo "$GH_REPO" --pattern "*-merged.bin" --dir .tmp/pages-firmware
+          gh release download "$latest_tag" --repo "$GH_REPO" --pattern "SHA256SUMS.txt" --dir .tmp/pages-firmware
+          if echo "$assets" | grep -qx 'release-metadata.json'; then
+            gh release download "$latest_tag" --repo "$GH_REPO" --pattern "release-metadata.json" --dir .tmp/pages-firmware
+          fi
+      - name: Build optional single-file WASM simulator
+        run: |
+          if [ -f tools/build_wasm_sim.py ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends emscripten
+            python -m pip install --quiet platformio
+            pio pkg install -e native
+            python tools/build_wasm_sim.py --out .tmp/pages-sim/simulator.html
+          else
+            echo "No tools/build_wasm_sim.py found; skipping optional WASM simulator build."
+          fi
+      - name: Stage Owner Hub & ESP Web Tools manifest
+        run: |
+          sim_args=()
+          if [ -f .tmp/pages-sim/simulator.html ]; then
+            sim_args=(--simulator .tmp/pages-sim/simulator.html)
+          fi
+          python tools/build_pages_hub.py --out .tmp/pages-site --firmware-dir .tmp/pages-firmware --require-checksums "${sim_args[@]}"
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: .tmp/pages-site
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build-pages
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

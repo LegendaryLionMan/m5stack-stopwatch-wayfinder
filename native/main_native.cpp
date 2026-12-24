@@ -2,9 +2,8 @@
 // firmware.
 //
 // Speaks TPATH/1 over a TCP socket (the firmware speaks it over BLE), runs
-// the *same* navigation model and geometry code, and renders the resulting
-// 468x468 screen to PNG. That makes the whole phone -> watch data path
-// testable without either device.
+// the *same* navigation model, geometry, and route rasterizer, and renders the
+// resulting 468x468 motorcycle mini-navigator screen to PNG.
 //
 //   ./watch_sim --host 127.0.0.1 --port 5555 --out-dir out --duration-ms 20000
 //
@@ -13,15 +12,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
-#include <ctime>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <string>
 #include <vector>
 
 #include "geo.h"
 #include "nav_model.h"
+#include "raster.h"
 #include "renderer.h"
 #include "tpath.h"
 #include "tpath_transport.h"
@@ -29,17 +29,43 @@
 namespace {
 
 constexpr int kPanel = 468;
+constexpr int kPanelRadius = kPanel / 2 - 1;
+constexpr double kPi = 3.14159265358979323846;
 
-constexpr uint16_t kRouteBlue = render::rgb565(0x2E, 0x9B, 0xFF);
-constexpr uint16_t kRouteGlow = render::rgb565(0x0A, 0x3A, 0x6E);
-constexpr uint16_t kMarkerFill = 0xFFFF;
-constexpr uint16_t kText = 0xFFFF;
-constexpr uint16_t kTextDim = render::rgb565(0x9A, 0xA4, 0xB8);
-constexpr uint16_t kWarn = render::rgb565(0xFF, 0x6B, 0x35);
-/// The hazard amber, mirroring the status colour in nav_face.cpp.
-constexpr uint16_t kHazard = render::rgb565(0xFF, 0xB0, 0x20);
-constexpr uint16_t kPanelBg = render::rgb565(0x14, 0x16, 0x1E);
-constexpr uint16_t kPanelEdge = render::rgb565(0x2C, 0x31, 0x3F);
+// --- Palette (mirrors firmware/src/ui/nav_face.cpp) -------------------------
+constexpr uint16_t kMapBackground = render::rgb565(0xED, 0xF0, 0xF6);
+constexpr uint16_t kDarkCard = render::rgb565(0x1A, 0x1E, 0x26);
+constexpr uint16_t kDarkBorder = render::rgb565(0x36, 0x40, 0x52);
+constexpr uint16_t kRoyalBlue = render::rgb565(0x1D, 0x63, 0xED);
+constexpr uint16_t kSignRed = render::rgb565(0xDC, 0x26, 0x26);
+constexpr uint16_t kSignText = render::rgb565(0x11, 0x18, 0x27);
+constexpr uint16_t kHazardAmber = render::rgb565(0xFF, 0xB0, 0x20);
+constexpr uint16_t kOffRoute = render::rgb565(0xFF, 0x6B, 0x35);
+constexpr uint16_t kStreetText = render::rgb565(0xE5, 0xE9, 0xF0);
+constexpr uint16_t kFooterDim = render::rgb565(0x9C, 0xA3, 0xAF);
+constexpr uint16_t kPuckBorder = render::rgb565(0xB6, 0xC2, 0xD4);
+constexpr uint16_t kShadow = render::rgb565(0x0F, 0x17, 0x2A);
+constexpr uint16_t kWhite = 0xFFFF;
+
+// --- Geometry (mirrors firmware/src/ui/nav_face.cpp) ------------------------
+constexpr int kClockWidth = 88;
+constexpr int kClockHeight = 30;
+constexpr int kClockTopInset = 18;
+
+constexpr int kCardHeight = 114;
+constexpr int kCardBottomInset = 39;
+constexpr int kCardMaxWidth = 276;
+constexpr int kCardMargin = 8;
+constexpr int kCardRadius = 28;
+constexpr int kCardArrowGap = 10;
+constexpr int kCardPadX = 16;
+
+constexpr int kLimitSize = 64;
+constexpr int kLimitBorder = 6;
+constexpr int kLimitDistHeight = 22;
+
+constexpr int kPuckRadius = 19;
+constexpr int kIconSize = 48;
 
 /// What the watch claims about itself in HELLO_ACK.
 constexpr uint32_t kWatchCaps = TPATH_WATCH_CAP_PSRAM_8MB |
@@ -69,116 +95,180 @@ uint32_t now_ms()
     return static_cast<uint32_t>(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
-/// Draw a simple manoeuvre glyph. The firmware uses proper icons; this is a
-/// stand-in so the desktop screenshots show the same information.
-void draw_maneuver(render::Framebuffer & fb, int cx, int cy, uint8_t code,
-                   uint16_t colour)
+struct Pt {
+    double x;
+    double y;
+};
+
+void draw_arrow_head(render::Framebuffer & fb, double tip_x, double tip_y,
+                     double dir_deg, double length, double half_w,
+                     uint16_t colour)
 {
-    switch (code) {
-    case 0x01:  // DEPART
-    case 0x03:  // STRAIGHT
-    case 0x15:  // CONTINUE
-        fb.draw_thick_line(cx, cy + 12, cx, cy - 12, 4, colour);
-        fb.draw_thick_line(cx, cy - 12, cx - 7, cy - 3, 4, colour);
-        fb.draw_thick_line(cx, cy - 12, cx + 7, cy - 3, 4, colour);
-        break;
-    case 0x04:  // TURN_LEFT
-    case 0x06:  // SLIGHT_LEFT
-    case 0x08:  // SHARP_LEFT
-        fb.draw_thick_line(cx + 10, cy + 12, cx - 10, cy - 10, 4, colour);
-        fb.draw_thick_line(cx - 10, cy - 10, cx - 10, cy + 2, 4, colour);
-        fb.draw_thick_line(cx - 10, cy + 2, cx - 1, cy - 5, 4, colour);
-        break;
-    case 0x05:  // TURN_RIGHT
-    case 0x07:  // SLIGHT_RIGHT
-    case 0x09:  // SHARP_RIGHT
-        fb.draw_thick_line(cx - 10, cy + 12, cx + 10, cy - 10, 4, colour);
-        fb.draw_thick_line(cx + 10, cy - 10, cx + 10, cy + 2, 4, colour);
-        fb.draw_thick_line(cx + 10, cy + 2, cx + 1, cy - 5, 4, colour);
-        break;
-    case 0x0A:  // UTURN
-        fb.stroke_circle(cx, cy + 2, 10, colour);
-        fb.draw_thick_line(cx, cy + 12, cx, cy - 12, 4, colour);
-        fb.draw_thick_line(cx, cy - 12, cx - 7, cy - 3, 4, colour);
-        fb.draw_thick_line(cx, cy - 12, cx + 7, cy - 3, 4, colour);
-        break;
-    case 0x02:  // ARRIVE
-        fb.fill_circle(cx, cy, 12, colour);
-        break;
-    case 0x0B:  // ROUNDABOUT_ENTER
-    case 0x0C:  // ROUNDABOUT_EXIT
-        fb.stroke_circle(cx, cy, 11, colour);
-        fb.fill_circle(cx, cy, 4, colour);
-        break;
-    default:
-        fb.draw_thick_line(cx, cy + 12, cx, cy - 12, 4, colour);
-        fb.fill_circle(cx, cy - 12, 4, colour);
-        break;
-    }
+    const double a = dir_deg * kPi / 180.0;
+    const double ux = std::cos(a);
+    const double uy = std::sin(a);
+    const double nx = -uy;
+    const double ny = ux;
+    const double bx = tip_x - ux * length;
+    const double by = tip_y - uy * length;
+    fb.fill_triangle(static_cast<int>(std::lround(tip_x)),
+                     static_cast<int>(std::lround(tip_y)),
+                     static_cast<int>(std::lround(bx + nx * half_w)),
+                     static_cast<int>(std::lround(by + ny * half_w)),
+                     static_cast<int>(std::lround(bx - nx * half_w)),
+                     static_cast<int>(std::lround(by - ny * half_w)), colour);
 }
 
-/// A speed-camera glyph for the hazard pill.
-///
-/// Mirrors `draw_camera_argb` in firmware/src/ui/nav_face.cpp: 30x20 body with
-/// the corners cut, an 11x4 viewfinder bump, and a lens at the centre. The
-/// firmware rasterises the same shape into an ARGB8888 buffer, so no asset
-/// file is added on either side.
-void draw_camera_glyph(render::Framebuffer & fb, int cx, int cy, uint16_t colour)
+void draw_arrow_path(render::Framebuffer & fb, int ox, int oy, const Pt * pts,
+                     int count, int thickness, uint16_t colour)
 {
-    const int w = 30;
-    const int h = 20;
-    const int x = cx - w / 2;
-    const int y = cy - h / 2;
-    // Body: a rectangle with the corners cut off.
-    fb.fill_rect(x, y + 2, w, h - 4, colour);
-    fb.fill_rect(x + 2, y, w - 4, h, colour);
-    // The viewfinder bump on top.
-    fb.fill_rect(x + 8, y - 4, 11, 5, colour);
-    // The lens: a hole in the pill colour with a ring and a pupil.
-    fb.fill_circle(cx, cy, 7, kPanelBg);
-    fb.stroke_circle(cx, cy, 7, colour);
-    fb.stroke_circle(cx, cy, 6, colour);
-    fb.fill_circle(cx, cy, 3, colour);
-}
-
-/// Draw the position marker: a ringed dot with a heading arrow.
-void draw_marker(render::Framebuffer & fb, int cx, int cy, double bearing_deg,
-                 bool valid)
-{
-    if (!valid) {
-        fb.stroke_circle(cx, cy, 10, kTextDim);
+    if (count < 2) {
         return;
     }
-    // Heading arrow, 18 px long, pointing along the bearing.
-    const double rad = bearing_deg * 3.14159265358979 / 180.0;
-    const int ax = cx + static_cast<int>(18.0 * std::sin(rad));
-    const int ay = cy - static_cast<int>(18.0 * std::cos(rad));
-    fb.draw_thick_line(cx, cy, ax, ay, 3, kRouteBlue);
+    const Pt & tip = pts[count - 1];
+    const Pt & prev = pts[count - 2];
+    const double dx = tip.x - prev.x;
+    const double dy = tip.y - prev.y;
+    const double seg_len = std::max(1e-6, std::hypot(dx, dy));
+    const double ux = dx / seg_len;
+    const double uy = dy / seg_len;
+    const double dir = std::atan2(dy, dx) * 180.0 / kPi;
 
-    fb.fill_circle(cx, cy, 9, kMarkerFill);
-    fb.stroke_circle(cx, cy, 9, kRouteBlue);
-    fb.fill_circle(cx, cy, 3, kRouteBlue);
+    for (int i = 1; i < count - 1; ++i) {
+        fb.draw_thick_line(ox + static_cast<int>(std::lround(pts[i - 1].x)),
+                           oy + static_cast<int>(std::lround(pts[i - 1].y)),
+                           ox + static_cast<int>(std::lround(pts[i].x)),
+                           oy + static_cast<int>(std::lround(pts[i].y)),
+                           thickness, colour);
+    }
+    const double end_x = tip.x - ux * 7.0;
+    const double end_y = tip.y - uy * 7.0;
+    fb.draw_thick_line(ox + static_cast<int>(std::lround(prev.x)),
+                       oy + static_cast<int>(std::lround(prev.y)),
+                       ox + static_cast<int>(std::lround(end_x)),
+                       oy + static_cast<int>(std::lround(end_y)),
+                       thickness, colour);
+    draw_arrow_head(fb, ox + tip.x, oy + tip.y, dir, 13.0, 9.5, colour);
 }
 
-/// The usable radius of the round panel, and the HUD geometry that has to
-/// fit inside it. These mirror firmware/src/ui/nav_face.cpp exactly: if the
-/// two drift apart, the simulator's frames stop predicting what the watch
-/// shows.
-constexpr int kPanelRadius = kPanel / 2 - 1;
-constexpr int kPillInset = 38;
-constexpr int kTopPillHeight = 92;
-constexpr int kBottomPillHeight = 66;
-constexpr int kPillMaxWidth = 300;
-constexpr int kPillMargin = 8;
-/// The pill's inner padding, mirrored from nav_face.cpp.
-constexpr int kPillPadding = 14;
-/// The hazard glyph column and the gap to the text beside it, mirrored from
-/// nav_face.cpp.
-constexpr int kHazardGlyphW = 30;
-constexpr int kHazardGap = 10;
+/// Bold white maneuver arrow mirroring draw_maneuver_a8 in nav_face.cpp.
+void draw_maneuver(render::Framebuffer & fb, int left_x, int top_y,
+                   uint8_t code, uint16_t colour)
+{
+    const double c = (kIconSize - 1) * 0.5;
+    const int t = 6;
 
-/// The widest centred pill that fits inside the round panel when its top edge
-/// is at `top`; zero when that band is outside the disc altogether.
+    const Pt straight[] = {{c, c + 17}, {c, c - 17}};
+    const Pt left[] = {{c + 9, c + 16}, {c + 9, c - 2}, {c - 15, c - 2}};
+    const Pt right[] = {{c - 9, c + 16}, {c - 9, c - 2}, {c + 15, c - 2}};
+    const Pt slight_left[] = {{c + 9, c + 16}, {c + 9, c + 3}, {c - 12, c - 15}};
+    const Pt slight_right[] = {{c - 9, c + 16}, {c - 9, c + 3}, {c + 12, c - 15}};
+    const Pt sharp_left[] = {{c + 11, c + 16}, {c + 11, c + 4}, {c - 2, c + 4}, {c - 11, c - 16}};
+    const Pt sharp_right[] = {{c - 11, c + 16}, {c - 11, c + 4}, {c + 2, c + 4}, {c + 11, c - 16}};
+    const Pt uturn[] = {{c - 9, c + 16}, {c - 9, c - 9}, {c + 9, c - 9}, {c + 9, c + 14}};
+    const Pt merge[] = {{c - 13, c + 16}, {c, c}, {c, c - 17}};
+    const Pt ramp[] = {{c - 9, c + 16}, {c - 9, c + 4}, {c + 13, c - 15}};
+
+    const int cx = left_x + static_cast<int>(std::lround(c));
+    const int cy = top_y + static_cast<int>(std::lround(c));
+
+    switch (code) {
+    case TPATH_MAN_ARRIVE:
+        fb.stroke_circle_thick(cx, cy, 15, 5, colour);
+        fb.fill_circle(cx, cy, 6, colour);
+        return;
+    case TPATH_MAN_ROUNDABOUT_ENTER:
+    case TPATH_MAN_ROUNDABOUT_EXIT:
+        fb.stroke_circle_thick(cx, cy - 2, 11, 4, colour);
+        fb.draw_thick_line(cx, cy + 17, cx, cy + 9, t, colour);
+        draw_arrow_head(fb, cx + 16, cy - 2, 0.0, 11.0, 8.0, colour);
+        return;
+    case TPATH_MAN_FERRY:
+        fb.draw_thick_line(cx - 14, cy - 6, cx + 14, cy - 6, t, colour);
+        fb.draw_thick_line(cx - 14, cy + 6, cx + 14, cy + 6, t, colour);
+        return;
+    case TPATH_MAN_UTURN:
+        draw_arrow_path(fb, left_x, top_y, uturn, 4, t, colour);
+        return;
+    case TPATH_MAN_TURN_LEFT:
+    case TPATH_MAN_FORK_LEFT:
+    case TPATH_MAN_KEEP_LEFT:
+        draw_arrow_path(fb, left_x, top_y, left, 3, t, colour);
+        return;
+    case TPATH_MAN_TURN_RIGHT:
+    case TPATH_MAN_FORK_RIGHT:
+    case TPATH_MAN_KEEP_RIGHT:
+        draw_arrow_path(fb, left_x, top_y, right, 3, t, colour);
+        return;
+    case TPATH_MAN_SLIGHT_LEFT:
+        draw_arrow_path(fb, left_x, top_y, slight_left, 3, t, colour);
+        return;
+    case TPATH_MAN_SLIGHT_RIGHT:
+        draw_arrow_path(fb, left_x, top_y, slight_right, 3, t, colour);
+        return;
+    case TPATH_MAN_SHARP_LEFT:
+        draw_arrow_path(fb, left_x, top_y, sharp_left, 4, t, colour);
+        return;
+    case TPATH_MAN_SHARP_RIGHT:
+        draw_arrow_path(fb, left_x, top_y, sharp_right, 4, t, colour);
+        return;
+    case TPATH_MAN_MERGE:
+        draw_arrow_path(fb, left_x, top_y, merge, 3, t, colour);
+        fb.draw_thick_line(left_x + static_cast<int>(c + 13),
+                           top_y + static_cast<int>(c + 16), cx, cy, t, colour);
+        return;
+    case TPATH_MAN_ON_RAMP:
+    case TPATH_MAN_OFF_RAMP:
+        draw_arrow_path(fb, left_x, top_y, ramp, 3, t, colour);
+        return;
+    default:
+        draw_arrow_path(fb, left_x, top_y, straight, 2, t, colour);
+        return;
+    }
+}
+
+/// Circular white navigation puck with soft shadow, slate rim, and rotated
+/// filled royal-blue directional dart.
+void draw_puck(render::Framebuffer & fb, int cx, int cy, double bearing_deg,
+               bool valid)
+{
+    // Soft drop shadow
+    fb.fill_circle_alpha(cx, cy + 3, kPuckRadius + 2, kShadow, 40);
+    fb.fill_circle_alpha(cx, cy + 2, kPuckRadius + 1, kShadow, 70);
+    // White puck body + slate border
+    fb.fill_circle(cx, cy, kPuckRadius, kWhite);
+    fb.stroke_circle_thick(cx, cy, kPuckRadius, 2, valid ? kPuckBorder : kFooterDim);
+
+    const double rad = bearing_deg * kPi / 180.0;
+    const double ux = std::sin(rad);
+    const double uy = -std::cos(rad);
+    const double nx = -uy;
+    const double ny = ux;
+
+    const double tip_x = cx + ux * 9.0;
+    const double tip_y = cy + uy * 9.0;
+    const double tail_l_x = cx - ux * 6.5 + nx * 6.5;
+    const double tail_l_y = cy - uy * 6.5 + ny * 6.5;
+    const double tail_r_x = cx - ux * 6.5 - nx * 6.5;
+    const double tail_r_y = cy - uy * 6.5 - ny * 6.5;
+    const double notch_x = cx - ux * 3.0;
+    const double notch_y = cy - uy * 3.0;
+
+    const uint16_t dart_col = valid ? kRoyalBlue : kFooterDim;
+    fb.fill_triangle(static_cast<int>(std::lround(tip_x)),
+                     static_cast<int>(std::lround(tip_y)),
+                     static_cast<int>(std::lround(tail_l_x)),
+                     static_cast<int>(std::lround(tail_l_y)),
+                     static_cast<int>(std::lround(notch_x)),
+                     static_cast<int>(std::lround(notch_y)), dart_col);
+    fb.fill_triangle(static_cast<int>(std::lround(tip_x)),
+                     static_cast<int>(std::lround(tip_y)),
+                     static_cast<int>(std::lround(notch_x)),
+                     static_cast<int>(std::lround(notch_y)),
+                     static_cast<int>(std::lround(tail_r_x)),
+                     static_cast<int>(std::lround(tail_r_y)), dart_col);
+}
+
 int pill_width(int top, int height)
 {
     const int cy = kPanel / 2;
@@ -189,37 +279,85 @@ int pill_width(int top, int height)
     const int half = static_cast<int>(std::sqrt(
         static_cast<double>(kPanelRadius) * kPanelRadius -
         static_cast<double>(far) * far));
-    return std::min(kPillMaxWidth, 2 * half - 2 * kPillMargin);
+    return std::min(kCardMaxWidth, 2 * half - 2 * kCardMargin);
 }
 
-/// A rounded translucent-looking pill behind the HUD text, sized so its
-/// corners stay inside the round panel.
-void draw_pill(render::Framebuffer & fb, int top, int height)
+void format_clock(const nav::Model & model, char * out, size_t out_len)
 {
-    const int width = pill_width(top, height);
-    if (width <= 0) {
+    const uint32_t fix_ts = model.fix_unix_time();
+    if (fix_ts >= 1577836800u) {
+        const std::time_t ft = static_cast<std::time_t>(fix_ts);
+        struct tm * tm_utc = std::gmtime(&ft);
+        if (tm_utc != nullptr) {
+            std::snprintf(out, out_len, "%02d:%02d", tm_utc->tm_hour,
+                          tm_utc->tm_min);
+            return;
+        }
+    }
+    std::snprintf(out, out_len, "--:--");
+}
+
+void draw_clock_pill(render::Framebuffer & fb, const nav::Model & model)
+{
+    const int cx = kPanel / 2;
+    const int y = kPanel / 2 - kPanelRadius + kClockTopInset;
+    const int x = cx - kClockWidth / 2;
+    fb.fill_rounded_rect_alpha(x, y, kClockWidth, kClockHeight, kClockHeight / 2,
+                               kDarkCard, 215);
+    fb.stroke_rounded_rect(x, y, kClockWidth, kClockHeight, kClockHeight / 2,
+                           kDarkBorder);
+    char buf[16];
+    format_clock(model, buf, sizeof(buf));
+    fb.draw_text_centred(cx, y + 8, buf, kWhite, 2);
+}
+
+void draw_speed_limit_badge(render::Framebuffer & fb, const tpath::Hazard & hz)
+{
+    if (hz.kind == TPATH_HAZARD_NONE) {
         return;
     }
-    const int x = kPanel / 2 - width / 2;
-    const int r = height / 2;
-    fb.fill_rect(x + r, top, width - 2 * r, height, kPanelBg);
-    fb.fill_circle(x + r, top + r, r, kPanelBg);
-    fb.fill_circle(x + width - r - 1, top + r, r, kPanelBg);
+    const int cx = kPanel / 2 - 142;
+    const int cy = kPanel / 2 - 110;
+    const int r = kLimitSize / 2;
+
+    // Soft shadow
+    fb.fill_circle_alpha(cx, cy + 3, r + 2, kShadow, 40);
+    fb.fill_circle_alpha(cx, cy + 2, r + 1, kShadow, 70);
+    // White circle + thick European red ring
+    fb.fill_circle(cx, cy, r, kWhite);
+    fb.stroke_circle_thick(cx, cy, r, kLimitBorder, kSignRed);
+
+    char num[16];
+    if (hz.speed_limit_kmh > 0) {
+        std::snprintf(num, sizeof(num), "%u",
+                      static_cast<unsigned>(hz.speed_limit_kmh));
+        const int scale = (hz.speed_limit_kmh >= 100) ? 2 : 3;
+        const int ty = cy - (7 * scale) / 2;
+        fb.draw_text_centred(cx, ty, num, kSignText, scale);
+    } else {
+        fb.draw_text_centred(cx, cy - 7, "CAM", kSignRed, 2);
+    }
+
+    if (hz.distance_m > 0) {
+        const int dx = cx - r;
+        const int dy = cy + r + 2;
+        fb.fill_rounded_rect_alpha(dx, dy, kLimitSize, kLimitDistHeight,
+                                   kLimitDistHeight / 2, kDarkCard, 220);
+        fb.stroke_rounded_rect(dx, dy, kLimitSize, kLimitDistHeight,
+                               kLimitDistHeight / 2, kDarkBorder);
+        char dist[20];
+        std::snprintf(dist, sizeof(dist), "%u m",
+                      static_cast<unsigned>(hz.distance_m));
+        fb.draw_text_centred(cx, dy + 7, dist, kHazardAmber, 1);
+    }
 }
 
-/// Where the map is placed on the panel.
-///
-/// NORTH_UP (the default) fits the whole basemap on the panel and the marker
-/// moves inside it. FOLLOW keeps the marker at a fixed point and pans the
-/// basemap underneath, which is what a navigation app actually does.
 struct ViewTransform {
     bool follow = false;
     int offset_x = 0;
     int offset_y = 0;
-    /// The pixel size the basemap is projected into.
     int map_width = 0;
     int map_height = 0;
-    /// The panel pixel the marker is pinned to in follow mode.
     int focus_x = 0;
     int focus_y = 0;
 };
@@ -259,8 +397,6 @@ int main(int argc, char ** argv)
         }
     }
 
-    // The frames are the point of the simulator, so the output directory is
-    // created rather than left to fail silently on every write.
     {
         std::error_code ec;
         std::filesystem::create_directories(opt.out_dir, ec);
@@ -292,7 +428,6 @@ int main(int argc, char ** argv)
     uint32_t ack_bitmap = 0;
     bool have_ack = false;
 
-    // Watch-side bookkeeping.
     uint32_t route_decode_start = 0;
     uint32_t route_decode_ms = 0;
     uint32_t basemap_decode_start = 0;
@@ -328,12 +463,9 @@ int main(int argc, char ** argv)
 
         tpath::Frame f;
         while (reader.next(f)) {
-            // Sequence bookkeeping for the cumulative ACK.
             if (have_ack) {
                 const uint16_t delta = static_cast<uint16_t>(f.seq - ack_seq);
-                if (delta == 0) {
-                    // duplicate, ignore
-                } else if (delta < 32) {
+                if (delta > 0 && delta < 32) {
                     ack_bitmap |= (1u << (delta - 1));
                 }
             }
@@ -353,7 +485,6 @@ int main(int argc, char ** argv)
 
             model.on_frame(f);
 
-            // The model raises the handshake; the watch answers it.
             if (model.take_hello_event()) {
                 tpath::HelloAck ack;
                 ack.proto_version = TPATH_PROTO_VERSION;
@@ -398,7 +529,6 @@ int main(int argc, char ** argv)
                     const uint16_t delta = static_cast<uint16_t>(f.seq - ack_seq);
                     if (delta >= 1 && delta < 33) {
                         ack_bitmap |= (1u << (delta - 1));
-                        // Fold the bitmap into the cumulative ack.
                         uint16_t advance = 0;
                         while (advance < 32 && (ack_bitmap & (1u << advance))) {
                             ++advance;
@@ -423,7 +553,6 @@ int main(int argc, char ** argv)
                 basemap_decode_start = now_ms();
             }
             if (f.type == TPATH_MSG_BASEMAP_END) {
-                // The model validated the CRC; decode it for display.
                 const std::vector<uint8_t> & bytes = model.basemap_bytes();
                 bool decoded_ok = false;
                 if (!bytes.empty()) {
@@ -439,8 +568,6 @@ int main(int argc, char ** argv)
                         std::printf("watch_sim: basemap JPEG decode failed\n");
                     }
                 }
-                // The watch only reports the basemap as ready once the pixels
-                // exist, exactly like the firmware does.
                 model.on_basemap_decoded(decoded_ok);
                 if (model.take_basemap_ready_event()) {
                     basemap_decode_ms = now_ms() - basemap_decode_start;
@@ -459,9 +586,6 @@ int main(int argc, char ** argv)
             }
         }
 
-        // The demo has no real phone behind it, so the hazard frame is
-        // injected here. It goes through the same on_frame() path a real
-        // HAZARD would take.
         if (!hazard_sent && opt.hazard_after_ms > 0 &&
             now_ms() - start >= static_cast<uint32_t>(opt.hazard_after_ms)) {
             hazard_sent = true;
@@ -474,7 +598,6 @@ int main(int argc, char ** argv)
         const uint32_t t = now_ms();
         model.tick(t);
 
-        // Periodic state report and liveness ping, exactly like the firmware.
         if (t - last_state_sent >= 1000) {
             last_state_sent = t;
             tpath::StateMsg st;
@@ -492,9 +615,6 @@ int main(int argc, char ** argv)
             send(tpath::make_ping(0xA5A5A5A5u));
         }
 
-        // Report a state change immediately and a full snapshot every
-        // 250 ms. Reporting only on a timer would step over the short-lived
-        // states (BASEMAP_LOADING lasts as long as the basemap transfer).
         const char * state = nav::state_name(model.state());
         const bool changed = (last_state_name_ == nullptr) ||
                              (std::strcmp(last_state_name_, state) != 0);
@@ -520,11 +640,10 @@ int main(int argc, char ** argv)
         if (t - last_png >= static_cast<uint32_t>(opt.png_interval_ms)) {
             last_png = t;
 
-            // --- view transform ------------------------------------------
-            //
-            // The basemap's own bounds are the projection contract: the
-            // phone baked the route into that image, and the watch has to
-            // place the marker on it using the same bounds.
+            const int card_y = kPanel / 2 + kPanelRadius - kCardBottomInset - kCardHeight;
+            const int card_w = pill_width(card_y, kCardHeight);
+            const int card_x = kPanel / 2 - card_w / 2;
+
             ViewTransform view;
             geo::Bounds bounds = model.display_bounds();
             int map_w = kPanel;
@@ -537,19 +656,15 @@ int main(int argc, char ** argv)
             view.map_width = map_w;
             view.map_height = map_h;
             view.focus_x = kPanel / 2;
-            view.focus_y = 238;  // the middle of the area between the HUD bands
+            view.focus_y = card_y - 66;  // lower-center forward lookahead (248)
 
             view.follow = (model.view_mode() == TPATH_VIEW_FOLLOW) &&
                           model.has_fix() && basemap_ready;
             if (view.follow) {
-                // Where the current position falls inside the basemap.
                 int bx = 0, by = 0;
                 if (geo::project_e7(bounds, map_w, map_h, model.position(), &bx, &by)) {
                     view.offset_x = view.focus_x - bx;
                     view.offset_y = view.focus_y - by;
-                    // Never scroll the map out of sight: the basemap always
-                    // covers the panel, and the marker drifts towards the
-                    // edge when it cannot stay in the middle.
                     if (map_w <= kPanel) {
                         view.offset_x = (kPanel - map_w) / 2;
                     } else {
@@ -565,7 +680,6 @@ int main(int argc, char ** argv)
                 }
             }
 
-            // Project a coordinate into panel space.
             auto to_screen = [&](const geo::PointE7 & p, int * sx, int * sy) {
                 if (view.follow) {
                     int x = 0, y = 0;
@@ -579,7 +693,7 @@ int main(int argc, char ** argv)
                 return geo::project_e7(bounds, kPanel, kPanel, p, sx, sy);
             };
 
-            fb.clear(kPanelBg);
+            fb.clear(kMapBackground);
             if (basemap_ready) {
                 if (view.follow) {
                     fb.blit_at(basemap.pixels(), map_w, map_h, view.offset_x,
@@ -589,8 +703,8 @@ int main(int argc, char ** argv)
                 }
             }
 
-            // The route is drawn by the watch only when the phone did not
-            // bake it into the basemap.
+            // Bold royal-blue route polyline with crisp white corner chevrons
+            // (shared core rasterizer, identical to firmware).
             if (model.has_route() && model.route_is_geometry_only()) {
                 const std::vector<geo::PointE7> & pts = model.route();
                 std::vector<int> xs;
@@ -607,117 +721,89 @@ int main(int argc, char ** argv)
                     xs.push_back(x);
                     ys.push_back(y);
                 }
-                // Two passes: the wide glow for every segment first, then the
-                // bright core. Drawing them per segment would let the next
-                // segment's glow paint over the previous core and bead the
-                // line at every joint.
-                for (size_t i = 1; i < xs.size(); ++i) {
-                    fb.draw_thick_line(xs[i - 1], ys[i - 1], xs[i], ys[i], 8,
-                                       kRouteGlow);
-                }
-                for (size_t i = 1; i < xs.size(); ++i) {
-                    fb.draw_thick_line(xs[i - 1], ys[i - 1], xs[i], ys[i], 4,
-                                       kRouteBlue);
-                }
+                const int route_scale = (view.follow && map_w >= 800) ? 2 : 1;
+                raster::draw_route_with_chevrons(fb.pixels(), fb.width(),
+                                                 fb.height(), xs.data(),
+                                                 ys.data(), xs.size(),
+                                                 route_scale);
             }
 
-            // Marker.
+            // Circular white navigation puck with royal-blue directional arrow.
             if (model.has_fix()) {
                 int x = 0, y = 0;
                 if (to_screen(model.position(), &x, &y)) {
-                    draw_marker(fb, x, y, model.bearing_deg_x10() / 10.0, true);
+                    draw_puck(fb, x, y, model.bearing_deg_x10() / 10.0, true);
                 }
             }
 
-            // --- HUD -------------------------------------------------------
-            const nav::StepInfo * s = model.next_step();
+            // Compact top-center clock pill.
+            draw_clock_pill(fb, model);
 
-            // Upper pill: the next manoeuvre and the distance to it. Its width
-            // comes from the chord of the round panel at this height, so the
-            // text can never sit outside the visible disc.
-            const int top_y = kPanel / 2 - kPanelRadius + kPillInset;
-            const int top_w = pill_width(top_y, kTopPillHeight);
-            draw_pill(fb, top_y, kTopPillHeight);
+            // Floating European circular speed-limit badge + amber distance pill.
+            draw_speed_limit_badge(fb, model.hazard());
+
+            // High-contrast dark translucent bottom turn-by-turn card.
+            fb.fill_rounded_rect_alpha(card_x, card_y, card_w, kCardHeight,
+                                       kCardRadius, kDarkCard, 225);
+            fb.stroke_rounded_rect(card_x, card_y, card_w, kCardHeight,
+                                   kCardRadius, kDarkBorder);
+
+            const nav::StepInfo * s = model.next_step();
             if (s) {
-                draw_maneuver(fb, kPanel / 2 - top_w / 2 + 14 + 28,
-                              top_y + 6 + 28, s->maneuver, kText);
                 const double d = model.distance_to_next_step_m();
                 const std::string dist = geo::format_distance_m(d < 0 ? 0 : d);
-                fb.draw_text(kPanel / 2 - top_w / 2 + 14 + 56 + 10, top_y + 22,
-                             dist, kText, 3);
+                const int dist_w = render::text_width(dist, 3);
+                const int inner_w = card_w - 2 * kCardPadX;
+                const int group_w = kIconSize + kCardArrowGap + dist_w;
+                const int start_x = card_x + kCardPadX + std::max(0, (inner_w - group_w) / 2);
+
+                draw_maneuver(fb, start_x, card_y + 10, s->maneuver, kWhite);
+                fb.draw_text(start_x + kIconSize + kCardArrowGap, card_y + 24,
+                             dist, kWhite, 3);
+
                 if (!s->text.empty()) {
-                    // Long instructions are clipped to the pill's width.
                     std::string t = s->text;
-                    const int max_chars = std::max(8, (top_w - 28) / 6);
+                    const int fit2 = (card_w - 28) / 12;
+                    const int scale = (static_cast<int>(t.size()) <= fit2) ? 2 : 1;
+                    const int max_chars = std::max(10, (card_w - 28) / (6 * scale));
                     if (static_cast<int>(t.size()) > max_chars) {
-                        t = t.substr(0, max_chars);
+                        t = t.substr(0, max_chars - 2) + "..";
                     }
-                    fb.draw_text_centred(kPanel / 2, top_y + kTopPillHeight - 22,
-                                         t, kTextDim, 1);
+                    const int ty = (scale == 2) ? (card_y + 66) : (card_y + 69);
+                    fb.draw_text_centred(kPanel / 2, ty, t, kStreetText, scale);
                 }
             } else {
-                fb.draw_text_centred(kPanel / 2, top_y + 36, "NO ROUTE",
-                                     kTextDim, 2);
+                draw_maneuver(fb, card_x + kCardPadX + 18, card_y + 10,
+                              TPATH_MAN_STRAIGHT, kFooterDim);
+                fb.draw_text(card_x + kCardPadX + 76, card_y + 24, "--", kWhite, 3);
+                fb.draw_text_centred(kPanel / 2, card_y + 69, "Waiting for route",
+                                     kStreetText, 1);
             }
 
-            // Lower pill: what is left, the ETA and the link state. A hazard
-            // takes the whole pill, exactly as nav_face.cpp does it.
-            const int bottom_y =
-                kPanel / 2 + kPanelRadius - kPillInset - kBottomPillHeight;
-            draw_pill(fb, bottom_y, kBottomPillHeight);
-            const tpath::Hazard & hz = model.hazard();
-            if (hz.kind != TPATH_HAZARD_NONE) {
-                char alert[48];
-                std::snprintf(alert, sizeof(alert), "CAMERA %u m",
-                              static_cast<unsigned>(hz.distance_m));
-                char limit[32];
-                if (hz.speed_limit_kmh > 0) {
-                    std::snprintf(limit, sizeof(limit), "LIMIT %u km/h",
-                                  static_cast<unsigned>(hz.speed_limit_kmh));
-                } else {
-                    std::snprintf(limit, sizeof(limit), "SPEED CAMERA");
-                }
-                // The glyph and the two lines are centred as one group, the
-                // same way nav_face.cpp lays them out: a group wider than the
-                // pill falls back to the left padding.
-                const int bottom_w = pill_width(bottom_y, kBottomPillHeight);
-                const int pill_left = kPanel / 2 - bottom_w / 2;
-                const int text_w = std::max(render::text_width(alert, 2),
-                                            render::text_width(limit, 1));
-                const int group = kHazardGlyphW + kHazardGap + text_w;
-                const int left =
-                    pill_left + std::max(kPillPadding, (bottom_w - group) / 2);
-                const int text_x = left + kHazardGlyphW + kHazardGap;
-                draw_camera_glyph(fb, left + kHazardGlyphW / 2, bottom_y + 29,
-                                  kHazard);
-                fb.draw_text(text_x, bottom_y + 10, alert, kText, 2);
-                fb.draw_text(text_x, bottom_y + 40, limit, kHazard, 1);
+            // Footer: OFF ROUTE / NO FIX or compact remaining · ETA.
+            const bool off_route = model.off_route(60.0);
+            const bool no_fix = model.state() == nav::State::Degraded && !off_route;
+            char footer[64];
+            uint16_t footer_col = kFooterDim;
+            if (off_route) {
+                std::snprintf(footer, sizeof(footer), "OFF ROUTE");
+                footer_col = kOffRoute;
+            } else if (no_fix) {
+                std::snprintf(footer, sizeof(footer), "NO FIX");
+                footer_col = kOffRoute;
             } else {
-                char line1[96];
-                std::snprintf(line1, sizeof(line1), "%s  -  %s",
+                std::snprintf(footer, sizeof(footer), "%s - %s",
                               geo::format_distance_m(model.remaining_m()).c_str(),
                               geo::format_duration_s(model.eta_s()).c_str());
-                fb.draw_text_centred(kPanel / 2, bottom_y + 10, line1, kText, 2);
-                if (model.off_route(60.0)) {
-                    fb.draw_text_centred(kPanel / 2, bottom_y + 40, "OFF ROUTE",
-                                         kWarn, 1);
-                } else {
-                    fb.draw_text_centred(kPanel / 2, bottom_y + 40,
-                                         nav::state_name(model.state()), kTextDim,
-                                         1);
-                }
             }
+            fb.draw_text_centred(kPanel / 2, card_y + 92, footer, footer_col, 1);
 
-            if (model.state() == nav::State::Degraded) {
-                fb.draw_text_centred(kPanel / 2, 210, "NO FIX", kWarn, 2);
-            }
             if (model.state() == nav::State::BasemapLoading) {
-                fb.draw_text_centred(kPanel / 2, 210, "LOADING MAP", kTextDim, 2);
+                fb.fill_rounded_rect_alpha(kPanel / 2 - 74, 198, 148, 30, 15,
+                                           kDarkCard, 220);
+                fb.draw_text_centred(kPanel / 2, 209, "LOADING MAP", kWhite, 1);
             }
 
-            // The panel is round: anything outside the disc is simply not
-            // there on the watch. Mask it so a frame cannot look acceptable
-            // while the real display would cut it off.
             fb.mask_round(kPanel / 2, kPanel / 2, kPanelRadius);
 
             char path[512];

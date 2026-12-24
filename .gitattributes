@@ -1,9 +1,12 @@
-# The sources are LF and several of them (verify.sh, firmware/check_syntax.sh,
-# firmware/sync_base_firmware.sh, the Gradle wrapper) are executed by MSYS2 /
-# Git Bash, where a CRLF line ending is a syntax error. Keep LF everywhere.
-* text=auto eol=lf
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+/.githooks/* text eol=lf
 
-# Binary payloads: never touched by the text filters.
-*.png binary
-*.jar binary
-*.exe binary
+# GitHub language stats: vendored LVGL config, mirrored skills, and generated blobs
+"02. Implementation/firmware/include/**/lv_conf.h" linguist-vendored=true
+".agents/skills/**" linguist-vendored=true
+".github/skills/**" linguist-vendored=true
+"**/stopwatch_companion_html.h" linguist-generated=true
+"02. Implementation/firmware/**/*.h" linguist-language=C++

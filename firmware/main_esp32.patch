@@ -1,5 +1,5 @@
 diff --git a/src/main_esp32.cpp b/src/main_esp32.cpp
-index 1f84fa4..8adff29 100644
+index 1f84fa4..38dbe12 100644
 --- a/src/main_esp32.cpp
 +++ b/src/main_esp32.cpp
 @@ -9,6 +9,7 @@
@@ -10,15 +10,18 @@ index 1f84fa4..8adff29 100644
  #include "hw/device_display.h"
  #include "hw/device_feedback.h"
  #include "hw/device_portal.h"
-@@ -47,6 +48,7 @@ watch::WatchConfig s_config;
+@@ -47,6 +48,10 @@ watch::WatchConfig s_config;
  watch::hw::BootHealth s_boot_health;
  watch::ChronoSession s_chrono;
  watch::CountdownTimer s_timer;
 +watch::NavApp s_nav_app;
++watch::AppContext s_nav_ctx{};
++float s_lean_deg_lp = 0.0f;
++uint32_t s_last_lean_ms = 0;
  
  uint32_t s_boot_ms = 0;
  uint32_t s_last_ui_ms = 0;
-@@ -258,6 +260,13 @@ void stop_wifi_radio() {
+@@ -258,6 +263,13 @@ void stop_wifi_radio() {
  }
  
  void start_wifi_sync(uint32_t now) {
@@ -32,7 +35,7 @@ index 1f84fa4..8adff29 100644
      if (!s_wifi_listener_registered) {
          WiFi.onEvent(log_wifi_event);
          s_wifi_listener_registered = true;
-@@ -283,6 +292,11 @@ void start_wifi_sync(uint32_t now) {
+@@ -283,6 +295,11 @@ void start_wifi_sync(uint32_t now) {
  bool read_clock(watch::State * state);
  
  void update_network(uint32_t now) {
@@ -44,38 +47,107 @@ index 1f84fa4..8adff29 100644
      // Harvest completed background Open-Meteo fetch without blocking loop().
      if (s_weather_task_done && !s_weather_task_running) {
          s_weather_task_done = false;
-@@ -464,6 +478,30 @@ void handle_buttons(uint32_t now) {
-         M5.BtnB.wasReleased() || M5.Touch.getDetail().wasPressed();
-     if (!any_edge) return;
+@@ -458,6 +475,99 @@ void on_row3_tapped(bool right_side) {
+ }
  
-+    // The navigation app gets the buttons and the touch first: it can claim
-+    // them (BtnA recentres the map, a long B leaves navigation) and the
-+    // watch face only sees what the navigation app did not take.
+ void handle_buttons(uint32_t now) {
++    // Permanent Casio lockout: while Wayfinder owns the session, it receives
++    // 100% of BtnA, BtnB, single-touch swipes/taps, and V11 2-finger pinch.
 +    if (watch::NavApp::session_active()) {
-+        if (M5.Touch.getDetail().wasPressed()) {
-+            const auto & detail = M5.Touch.getDetail();
-+            s_nav_app.on_touch(static_cast<int16_t>(detail.x),
-+                               static_cast<int16_t>(detail.y),
-+                               watch::AppContext{});
-+            return;
++        static bool s_touch_active = false;
++        static bool s_touch_moved = false;
++        static bool s_pinch_active = false;
++        static bool s_pinch_fired = false;
++        static int16_t s_tx0 = 0, s_ty0 = 0;
++        static int16_t s_tx_last = 0, s_ty_last = 0;
++        static float s_pinch_start_d = 0.0f;
++
++        const uint8_t tc = M5.Touch.getCount();
++        if (tc >= 2) {
++            const auto & d0 = M5.Touch.getDetail(0);
++            const auto & d1 = M5.Touch.getDetail(1);
++            const float dx = static_cast<float>(d1.x - d0.x);
++            const float dy = static_cast<float>(d1.y - d0.y);
++            const float dist = sqrtf(dx * dx + dy * dy);
++            if (!s_pinch_active) {
++                s_pinch_active = true;
++                s_pinch_fired = false;
++                s_pinch_start_d = dist;
++            } else if (!s_pinch_fired && fabsf(dist - s_pinch_start_d) >= 36.0f) {
++                s_pinch_fired = true;
++                const auto g = (dist > s_pinch_start_d)
++                                   ? watch::TouchGesture::PinchOut
++                                   : watch::TouchGesture::PinchIn;
++                s_nav_app.on_gesture(
++                    g, static_cast<int16_t>((d0.x + d1.x) / 2),
++                    static_cast<int16_t>((d0.y + d1.y) / 2), s_nav_ctx);
++                mark_user_activity(now);
++            }
++            s_touch_active = false;
++            s_touch_moved = true;
++        } else {
++            if (s_pinch_active && tc == 0) {
++                s_pinch_active = false;
++                s_pinch_fired = false;
++            }
++            const auto & d = M5.Touch.getDetail(0);
++            if (d.wasPressed()) {
++                s_touch_active = true;
++                s_touch_moved = false;
++                s_tx0 = s_tx_last = static_cast<int16_t>(d.x);
++                s_ty0 = s_ty_last = static_cast<int16_t>(d.y);
++                mark_user_activity(now);
++            } else if (s_touch_active && d.isPressed()) {
++                s_tx_last = static_cast<int16_t>(d.x);
++                s_ty_last = static_cast<int16_t>(d.y);
++                if (abs(s_tx_last - s_tx0) > 16 || abs(s_ty_last - s_ty0) > 16) {
++                    s_touch_moved = true;
++                }
++            } else if (s_touch_active && d.wasReleased()) {
++                s_touch_active = false;
++                const int dx = s_tx_last - s_tx0;
++                const int dy = s_ty_last - s_ty0;
++                if (abs(dx) >= 55 && abs(dx) >= abs(dy)) {
++                    s_nav_app.on_gesture(dx < 0 ? watch::TouchGesture::SwipeLeft
++                                                : watch::TouchGesture::SwipeRight,
++                                         s_tx0, s_ty0, s_nav_ctx);
++                } else if (abs(dy) >= 55) {
++                    s_nav_app.on_gesture(dy < 0 ? watch::TouchGesture::SwipeUp
++                                                : watch::TouchGesture::SwipeDown,
++                                         s_tx0, s_ty0, s_nav_ctx);
++                } else if (!s_touch_moved || (abs(dx) < 24 && abs(dy) < 24)) {
++                    s_nav_app.on_gesture(watch::TouchGesture::Tap, s_tx0, s_ty0,
++                                         s_nav_ctx);
++                }
++                mark_user_activity(now);
++            }
 +        }
-+        watch::ButtonEvent ev = watch::ButtonEvent::ShortPress;
++
++        if (M5.BtnA.wasHold()) {
++            mark_user_activity(now);
++            s_nav_app.on_button(watch::ButtonId::LeftA,
++                                watch::ButtonEvent::LongPress, s_nav_ctx);
++        } else if (M5.BtnA.wasReleased() && !M5.BtnA.wasReleasedAfterHold()) {
++            mark_user_activity(now);
++            s_nav_app.on_button(watch::ButtonId::LeftA,
++                                watch::ButtonEvent::ShortPress, s_nav_ctx);
++        }
 +        if (M5.BtnB.wasHold()) {
-+            ev = watch::ButtonEvent::LongPress;
++            mark_user_activity(now);
++            s_nav_app.on_button(watch::ButtonId::RightB,
++                                watch::ButtonEvent::LongPress, s_nav_ctx);
 +        } else if (M5.BtnB.wasReleased() && !M5.BtnB.wasReleasedAfterHold()) {
-+            ev = watch::ButtonEvent::ShortPress;
++            mark_user_activity(now);
++            s_nav_app.on_button(watch::ButtonId::RightB,
++                                watch::ButtonEvent::ShortPress, s_nav_ctx);
 +        }
-+        const auto id = (M5.BtnA.wasPressed()) ? watch::ButtonId::LeftA
-+                                               : watch::ButtonId::RightB;
-+        if (s_nav_app.on_button(id, ev, watch::AppContext{})) {
-+            return;
-+        }
++        return;
 +    }
 +
-     // Boost CPU before UI render so mode/button updates never render at 80 MHz.
-     const bool was_aod = s_state.aod_active;
-     const bool was_ringing = s_state.alarm_ringing || s_timer.finished;
-@@ -741,6 +779,11 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
+     static bool s_btnb_consumed_on_press = false;
+     const bool any_edge =
+         M5.BtnA.wasPressed() || M5.BtnB.wasPressed() || M5.BtnB.wasHold() ||
+@@ -741,6 +851,11 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
  
  void maybe_sleep_on_battery(uint32_t now) {
      if (s_config.sleep_timeout_s == 0U) return;
@@ -87,7 +159,7 @@ index 1f84fa4..8adff29 100644
      if (s_chrono.running || s_timer.running || s_timer.finished ||
          s_state.alarm_ringing || s_wifi_sync != WifiSyncState::Off) {
          return;
-@@ -829,6 +872,12 @@ void setup() {
+@@ -829,6 +944,12 @@ void setup() {
      watch::ui::set_row3_tap_cb(on_row3_tapped);
  
      watch::ui::create(lv_screen_active());
@@ -100,18 +172,69 @@ index 1f84fa4..8adff29 100644
      s_base_brightness = M5.Display.getBrightness();
      if (s_base_brightness == 0) s_base_brightness = 180;
  
-@@ -866,6 +915,14 @@ void loop() {
+@@ -866,6 +987,44 @@ void loop() {
  #endif
      watch::hw::poll_display();
      const uint32_t now = millis();
 +    {
-+        watch::AppContext nav_ctx{};
-+        nav_ctx.now_ms = now;
-+        nav_ctx.usb_powered = s_state.battery_charging;
-+        nav_ctx.battery_mv = s_state.battery_mv;
-+        nav_ctx.vbus_mv = s_state.vbus_mv;
-+        s_nav_app.on_tick(nav_ctx);
++        if (M5.Imu.isEnabled() && (now - s_last_lean_ms >= 50U)) {
++            s_last_lean_ms = now;
++            if (M5.Imu.update() != m5::IMU_Class::sensor_mask_none) {
++                const auto imud = M5.Imu.getImuData();
++                const float raw_deg = atan2f(imud.accel.x, imud.accel.z) * 57.29578f;
++                if (isfinite(raw_deg)) {
++                    s_lean_deg_lp = 0.78f * s_lean_deg_lp + 0.22f * raw_deg;
++                }
++            }
++        }
++        s_nav_ctx.now_ms = now;
++        s_nav_ctx.usb_powered = (s_state.vbus_mv >= 4000U) || s_state.battery_charging;
++        s_nav_ctx.battery_mv = s_state.battery_mv;
++        s_nav_ctx.vbus_mv = s_state.vbus_mv;
++        s_nav_ctx.battery_pct = s_state.battery_percent;
++        s_nav_ctx.battery_valid = s_state.battery_valid;
++        s_nav_ctx.lean_deg = s_lean_deg_lp;
++        s_nav_ctx.imu_available = s_state.imu_available;
++        s_nav_ctx.coredump_present = s_state.coredump_present;
++        s_nav_ctx.free_dram_kb = s_state.free_dram_kb;
++        s_nav_ctx.free_psram_kb = s_state.free_psram_kb;
++        s_nav_app.on_tick(s_nav_ctx);
++        if (watch::NavApp::session_active()) {
++            s_nav_app.poll_serial(s_nav_ctx);
++            if (s_nav_app.take_erase_coredump_request() && watch::hw::erase_coredump()) {
++                s_state.coredump_present = false;
++                s_boot_health.coredump_present = false;
++                s_boot_health.coredump_summary[0] = '\0';
++            }
++            if (s_nav_app.navigating()) {
++                mark_user_activity(now);
++                M5.Display.setBrightness(s_nav_app.desired_brightness(s_nav_ctx));
++            } else if (s_nav_ctx.usb_powered) {
++                M5.Display.setBrightness(s_nav_app.desired_brightness(s_nav_ctx));
++            }
++        }
 +    }
      const uint32_t dt_ms = now - s_last_loop_ms;
      s_last_loop_ms = now;
      lv_tick_inc(now - s_last_lv_tick_ms);
+@@ -920,12 +1079,14 @@ void loop() {
+         record_lap_action();
+     }
+ 
+-    watch::hw::PortalRuntimeContext pctx{};
+-    pctx.state = &s_state;
+-    pctx.config = &s_config;
+-    pctx.coredump_summary = s_boot_health.coredump_summary;
+-    pctx.reset_reason = reset_reason_name(esp_reset_reason());
+-    apply_portal_events(watch::hw::poll_portal_and_serial(pctx), now);
++    if (!watch::NavApp::session_active()) {
++        watch::hw::PortalRuntimeContext pctx{};
++        pctx.state = &s_state;
++        pctx.config = &s_config;
++        pctx.coredump_summary = s_boot_health.coredump_summary;
++        pctx.reset_reason = reset_reason_name(esp_reset_reason());
++        apply_portal_events(watch::hw::poll_portal_and_serial(pctx), now);
++    }
+ 
+     update_network(now);
+     read_clock(&s_state);

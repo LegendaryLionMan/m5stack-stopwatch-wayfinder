@@ -30,6 +30,7 @@ typedef enum {
     LV_LABEL_LONG_MODE_DOTS = 1,
 } lv_label_long_mode_t;
 typedef enum {
+    LV_COLOR_FORMAT_A8 = 0x0E,
     LV_COLOR_FORMAT_ARGB8888 = 0x10,
     LV_COLOR_FORMAT_RGB565 = 0x12,
 } lv_color_format_t;
@@ -82,9 +83,14 @@ typedef struct {
     const void * reserved_2;
 } lv_image_dsc_t;
 
+extern const lv_font_t lv_font_montserrat_12;
 extern const lv_font_t lv_font_montserrat_14;
+extern const lv_font_t lv_font_montserrat_16;
 extern const lv_font_t lv_font_montserrat_20;
+extern const lv_font_t lv_font_montserrat_24;
 extern const lv_font_t lv_font_montserrat_28;
+extern const lv_font_t lv_font_montserrat_32;
+extern const lv_font_t lv_font_montserrat_40;
 
 inline lv_color_t lv_color_hex(uint32_t hex)
 {
@@ -111,6 +117,12 @@ inline void lv_obj_set_style_text_align(lv_obj_t *, lv_text_align_t, lv_part_t) 
 inline void lv_obj_set_style_radius(lv_obj_t *, int32_t, lv_part_t) {}
 inline void lv_obj_set_style_border_color(lv_obj_t *, lv_color_t, lv_part_t) {}
 inline void lv_obj_set_style_border_opa(lv_obj_t *, lv_opa_t, lv_part_t) {}
+inline void lv_obj_set_style_image_recolor(lv_obj_t *, lv_color_t, lv_part_t) {}
+inline void lv_obj_set_style_image_recolor_opa(lv_obj_t *, lv_opa_t, lv_part_t) {}
+inline void lv_obj_set_style_shadow_width(lv_obj_t *, int32_t, lv_part_t) {}
+inline void lv_obj_set_style_shadow_offset_y(lv_obj_t *, int32_t, lv_part_t) {}
+inline void lv_obj_set_style_shadow_color(lv_obj_t *, lv_color_t, lv_part_t) {}
+inline void lv_obj_set_style_shadow_opa(lv_obj_t *, lv_opa_t, lv_part_t) {}
 // LVGL 9.6 replaced the generic flag setters with one per flag.
 inline void lv_obj_set_hidden(lv_obj_t *, bool) {}
 inline void lv_obj_set_scrollable(lv_obj_t *, bool) {}

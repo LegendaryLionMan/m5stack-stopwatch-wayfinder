@@ -2,7 +2,7 @@
 
 You are continuing the trip-path navigation project for the M5Stack StopWatch
 and the Android companion app. Your working directory is
-`C:\dev\m5stack-stopwatch-wayfinder` — that is the project folder, and the
+`<repo>` — that is the project folder, and the
 session you are in is rooted there.
 
 **The phone half of the link is built, checked and ready to run. The session
@@ -201,8 +201,8 @@ reason/battery/rssi/uptime. **A null intent on a system restart never called
 Everything below was done and verified on real hardware in the previous
 session. Do not redo it.
 
-1. The project was moved from `C:\dev\m5-stopwatch-wayfinder` to
-   `C:\dev\m5stack-stopwatch-wayfinder`. All content moved; the old folder is
+1. The project was moved from `<old-repo>` to
+   `<repo>`. All content moved; the old folder is
    empty (0 entries). It still exists on disk only because the sandbox
    refuses to trash a directory that is a chat's working folder — the user
    removes it by hand. Do not recreate it and do not work in it.
@@ -301,8 +301,8 @@ one command away from the run.
 ## What is left — one command, once the phone is attached
 
 ```powershell
-& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk\platform-tools\adb.exe install -r C:\dev\m5stack-stopwatch-wayfinder\android\app\build\outputs\apk\debug\app-debug.apk
-& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe C:\dev\m5stack-stopwatch-wayfinder\tools\phone_session.py --duration 30
+& <repo>\.toolchain\android-sdk\platform-tools\adb.exe install -r <repo>\android\app\build\outputs\apk\debug\app-debug.apk
+& <repo>\.toolchain\ble-venv\Scripts\python.exe <repo>\tools\phone_session.py --duration 30
 ```
 
 - What to prove: `HELLO → HELLO_ACK`, route + polyline chunks, the basemap
@@ -358,9 +358,9 @@ the desktop unusable in the middle of the last session.
 
 ## Do not touch
 
-- `C:\dev\m5stack-stopwatch-casio` — the **original upstream clone** of the
+- `<upstream-casio>` — the **original upstream clone** of the
   base firmware. It is not part of this project. Never delete or modify it.
-- `C:\dev\m5-stopwatch-wayfinder` — the empty old project folder. The user
+- `<old-repo>` — the empty old project folder. The user
   removes it by hand.
 - `base-firmware/m5stack-stopwatch-casio` is the **in-project** checkout that
   the navigation code is synced into. Re-sync it before every flash:
@@ -383,26 +383,26 @@ the desktop unusable in the middle of the last session.
 
 ```powershell
 # desktop harness (everything)
-$env:JAVA_HOME = "C:\dev\m5stack-stopwatch-wayfinder\.toolchain\jdk\jdk-17.0.21.1+2"
-$env:PATH = "C:\dev\m5stack-stopwatch-wayfinder\.toolchain\kotlinc\bin;C:\msys64\ucrt64\bin;C:\Program Files\Git\usr\bin;C:\Program Files\Git\bin;$env:JAVA_HOME\bin;$env:PATH"
+$env:JAVA_HOME = "<repo>\.toolchain\jdk\jdk-17.0.21.1+2"
+$env:PATH = "<repo>\.toolchain\kotlinc\bin;C:\msys64\ucrt64\bin;C:\Program Files\Git\usr\bin;C:\Program Files\Git\bin;$env:JAVA_HOME\bin;$env:PATH"
 & 'C:\Program Files\Git\bin\bash.exe' -lc "cd /c/dev/m5stack-stopwatch-wayfinder && ./verify.sh"
 
 # the phone on the watch
-& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk\platform-tools\adb.exe devices
-& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk\platform-tools\adb.exe install -r C:\dev\m5stack-stopwatch-wayfinder\android\app\build\outputs\apk\debug\app-debug.apk
-& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe C:\dev\m5stack-stopwatch-wayfinder\tools\phone_session.py --duration 30
+& <repo>\.toolchain\android-sdk\platform-tools\adb.exe devices
+& <repo>\.toolchain\android-sdk\platform-tools\adb.exe install -r <repo>\android\app\build\outputs\apk\debug\app-debug.apk
+& <repo>\.toolchain\ble-venv\Scripts\python.exe <repo>\tools\phone_session.py --duration 30
 
 # rebuild the APK (no daemon left behind)
-$env:ANDROID_SDK_ROOT = "C:\dev\m5stack-stopwatch-wayfinder\.toolchain\android-sdk"
+$env:ANDROID_SDK_ROOT = "<repo>\.toolchain\android-sdk"
 $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
-& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\gradle-8.7\bin\gradle.bat -p C:\dev\m5stack-stopwatch-wayfinder\android --no-daemon assembleDebug
+& <repo>\.toolchain\gradle-8.7\bin\gradle.bat -p <repo>\android --no-daemon assembleDebug
 
 # build and flash the firmware (sync the base checkout first)
-pio run -d C:\dev\m5stack-stopwatch-wayfinder\base-firmware\m5stack-stopwatch-casio -e m5stack-stopwatch
-pio run -d C:\dev\m5stack-stopwatch-wayfinder\base-firmware\m5stack-stopwatch-casio -e m5stack-stopwatch --target upload --upload-port COM3
+pio run -d <repo>\base-firmware\m5stack-stopwatch-casio -e m5stack-stopwatch
+pio run -d <repo>\base-firmware\m5stack-stopwatch-casio -e m5stack-stopwatch --target upload --upload-port COM3
 
 # drive the watch over real BLE (desktop half)
-& C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe C:\dev\m5stack-stopwatch-wayfinder\tools\ble_smoke_test.py --duration 25
+& <repo>\.toolchain\ble-venv\Scripts\python.exe <repo>\tools\ble_smoke_test.py --duration 25
 
 # read the watch's serial log (capture UNFILTERED - a filter once hid the error)
 $port = New-Object System.IO.Ports.SerialPort 'COM3', 115200, 'None', 8, 'One'

@@ -41,6 +41,12 @@ if ! command -v java >/dev/null 2>&1; then
 fi
 JAVA="${JAVA:-java}"
 
+# Prepend MSYS2 UCRT64 bin when gcc/make are not already on PATH (Windows).
+if (! command -v gcc >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1) && [ -d "/c/msys64/ucrt64/bin" ]; then
+    PATH="/c/msys64/ucrt64/bin:$PATH"
+    export PATH
+fi
+
 PASS=0
 FAIL=0
 SKIP=0
@@ -255,6 +261,46 @@ if command -v "$KOTLINC" >/dev/null 2>&1 || [ -x "$KOTLINC" ]; then
             ok "the hazard policy behaves ($(cat /tmp/verify_out.txt))"
         else
             bad "the hazard policy misbehaves"
+            sed 's/^/        /' /tmp/verify_out.txt | tail -20
+        fi
+    fi
+else
+    skip "no kotlinc (install the Kotlin compiler to run this)"
+fi
+
+# ---------------------------------------------------------------------------
+step "The Android bridge modules behave"
+
+if command -v "$KOTLINC" >/dev/null 2>&1 || [ -x "$KOTLINC" ]; then
+    KOTLIN_BRIDGE_SOURCES=$(find android/app/src/main/java \
+        \( -path "*companion/data/NavNotificationParser.kt" \
+        -o -path "*companion/data/ManeuverIconClassifier.kt" \
+        -o -path "*companion/data/MirrorRouteBuilder.kt" \
+        -o -path "*companion/data/ShareDestinationParser.kt" \
+        -o -path "*companion/data/OsrmManeuverMapper.kt" \
+        -o -path "*companion/data/WebMercatorMath.kt" \
+        -o -path "*companion/data/OfflineRoute.kt" \
+        -o -path "*companion/model/RouteModel.kt" \
+        -o -path "*tpath/TpathProtocol.kt" \
+        -o -path "*tpath/TpathCodec.kt" \) | sort)
+    OUT_DIR="${OUT_DIR:-$ROOT/.verify-out}"
+    mkdir -p "$OUT_DIR"
+    rm -f "$OUT_DIR/bridgecheck.jar"
+    if grep -lE '^import (android|org\.json)' $KOTLIN_BRIDGE_SOURCES >/dev/null 2>&1; then
+        bad "the bridge sources must stay free of Android and org.json imports"
+        grep -lE '^import (android|org\.json)' $KOTLIN_BRIDGE_SOURCES | sed 's/^/        /'
+    else
+        "$KOTLINC" -nowarn $KOTLIN_BRIDGE_SOURCES \
+            android/tools/BridgeCheck.kt -include-runtime -d "$OUT_DIR/bridgecheck.jar" \
+            >"$OUT_DIR/verify_bridge.txt" 2>&1
+        if [ $? -ne 0 ] || [ ! -f "$OUT_DIR/bridgecheck.jar" ]; then
+            bad "the bridge modules do not compile"
+            sed 's/^/        /' "$OUT_DIR/verify_bridge.txt" | tail -15
+            echo
+        elif "$JAVA" -jar "$OUT_DIR/bridgecheck.jar" > /tmp/verify_out.txt 2>&1; then
+            ok "the Android bridge modules behave ($(cat /tmp/verify_out.txt))"
+        else
+            bad "the Android bridge modules misbehave"
             sed 's/^/        /' /tmp/verify_out.txt | tail -20
         fi
     fi

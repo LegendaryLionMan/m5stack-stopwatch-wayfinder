@@ -1,6 +1,10 @@
 # Wayfinder project instructions
 
-- Run `python tools/project.py status`. Use the [stopwatch-project workflow](.agents/skills/stopwatch-project/SKILL.md) and read [the requirements](00.%20Requirements/REQUIREMENTS.md).
+- Run `python tools/project.py status` at session start (and `python tools/project.py doctor --offline` / `python tools/project.py check`). Use the [stopwatch-project workflow](.agents/skills/stopwatch-project/SKILL.md) and read [the requirements](00.%20Requirements/REQUIREMENTS.md).
+- Synced boilerplate skills live identically under `.agents/skills/` and `.github/skills/` (`boilerplate-upgrade`, `boilerplate-contribute`, `maintain-project-docs`, `security-and-deps`, `stopwatch-ui-layout`, `stopwatch-device-bringup`, `stopwatch-power-telemetry`, `stopwatch-sensors-audio`, `stopwatch-storage-safemode`, `stopwatch-quick-reference`, `stopwatch-project`).
 - Read [BLE_PROTOCOL.md](BLE_PROTOCOL.md) and [NEXT-CHAT.md](NEXT-CHAT.md) before changing the firmware, Android app, radio policy or protocol. The integrated Casio build is synced from tracked Wayfinder sources as described in [firmware integration](firmware/README.md).
+- Never modify the upstream Casio repository outside this workspace, and never search across `.toolchain/`.
+- Keep `NavApp::on_ble_frame` / `on_ble_event` queue-only (all parsing, logging, and notifications run on `drain_pending()` in `on_tick()`), and keep Wi-Fi and BLE mutually exclusive.
 - Run `python tools/project.py verify --native-only` for host/protocol work. Run the applicable watch and Android builds before code handoff. Record host, flashed watch, and paired-phone evidence separately in [Testing](03.%20Testing/TESTING.md).
 - Keep phone credentials and local tools outside Git. Update the [quick-reference card](quick-reference.html) when wearer controls or connections change.
+- **Boilerplate upgrades (no stone unturned):** Never stop when automated tests turn green. Inspect and upgrade every `merge` file (`quick-reference.html`, `README.md`, `companion/`, workflows, docs) against upstream design, check `04. Documentation/BLUEPRINTS/`, visually inspect rendered HTML/PNG outputs, and report a compact audit table (`Applied` / `Merged` / `N/A + why`).

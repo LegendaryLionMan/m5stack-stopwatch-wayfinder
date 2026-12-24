@@ -133,6 +133,10 @@ class TpathBleClient(
     val mtuFitsChunks: Boolean
         get() = attMtu >= ATT_OVERHEAD + Tpath.FRAME_HEADER_SIZE + CHUNK_HEADER_SIZE + Tpath.MAX_CHUNK_PAYLOAD
 
+    /** Current number of frames queued for transmission. */
+    val outboxSize: Int
+        get() = synchronized(outbox) { outbox.size }
+
     @Volatile
     var state: LinkState = LinkState.IDLE
         private set

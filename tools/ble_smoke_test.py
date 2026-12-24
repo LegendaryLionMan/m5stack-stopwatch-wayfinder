@@ -69,6 +69,7 @@ from fake_phone import (  # noqa: E402
     MSG_STATE,
     MSG_STEP,
     MSG_UI_EVENT,
+    ROUTE_GEOMETRY_ONLY,
     ROUTE_HAS_STEPS,
     ROUTE_NO_BASEMAP,
     STEP_HAS_TEXT,
@@ -276,6 +277,8 @@ class BlePhone:
         destination = (47.3800, 8.5400)
         route = provider.route(origin, destination)
         flags = ROUTE_HAS_STEPS
+        if route.geometry_only:
+            flags |= ROUTE_GEOMETRY_ONLY
         poly = route.polyline.encode()
         meta = struct.pack("<IHHIIHiiiiBB", route.route_id, len(poly),
                            len(route.points), int(route.distance_m),

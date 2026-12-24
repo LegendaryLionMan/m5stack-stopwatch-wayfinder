@@ -21,6 +21,9 @@ struct SerialStub {
     template <typename... A> void printf(const char *, A...) {}
     template <typename... A> void println(const char *, A...) {}
     void println() {}
+    void print(const char *) {}
+    int available() { return 0; }
+    int read() { return -1; }
 };
 
 extern SerialStub Serial;

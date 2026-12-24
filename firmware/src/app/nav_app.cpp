@@ -1,15 +1,22 @@
-// nav_app.cpp — the navigation application for the M5Stack StopWatch.
+// nav_app.cpp — Wayfinder v2 navigation application (4 modes + NVS + USB hub).
 //
 // SPDX-License-Identifier: MIT
 #include "app/nav_app.h"
 
 #include <Arduino.h>
+#include <M5Unified.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <lvgl.h>
+#include <sys/time.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 #include "hw/device_jpeg.h"
 
@@ -18,7 +25,6 @@ namespace {
 
 bool s_session_active = false;
 
-/// A short human-readable line for an ERROR frame.
 const char * error_text(uint16_t code)
 {
     switch (code) {
@@ -38,17 +44,13 @@ const char * error_text(uint16_t code)
     }
 }
 
-/// The JPEG decode worker. Runs on Core 0 so the UI and the BLE task on
-/// Core 1 never wait for a 1.75 MB decode.
 void decode_task(void * arg)
 {
     NavApp * app = static_cast<NavApp *>(arg);
     for (;;) {
-        // Wait for work without spinning.
         while (!app->take_decode_request()) {
             vTaskDelay(pdMS_TO_TICKS(20));
         }
-
         app->run_decode_job();
     }
 }
@@ -59,6 +61,7 @@ NavApp::NavApp() = default;
 
 NavApp::~NavApp()
 {
+    feedback_.stop();
     release_radio();
     face_.destroy();
     if (jpeg_buffer_ != nullptr) {
@@ -76,124 +79,149 @@ bool NavApp::session_active()
     return s_session_active;
 }
 
+void NavApp::log_event(const char * msg)
+{
+    if (!msg) return;
+    size_t idx = 0;
+    if (log_count_ < kMaxLogs) {
+        idx = (log_head_ + log_count_) % kMaxLogs;
+        ++log_count_;
+    } else {
+        idx = log_head_;
+        log_head_ = (log_head_ + 1) % kMaxLogs;
+    }
+    std::snprintf(logs_[idx], sizeof(logs_[idx]), "%s", msg);
+}
+
+void NavApp::apply_config_runtime()
+{
+    clamp_nav_config(config_);
+#ifndef _WIN32
+    setenv("TZ", config_.tz, 1);
+    tzset();
+#endif
+    req_zoom_ = config_.default_zoom;
+    face_.set_metric(config_.metric_units);
+    face_.set_night_mode(config_.theme == 1);
+    feedback_.apply_config(config_);
+}
+
+uint8_t NavApp::desired_brightness(const AppContext & ctx) const
+{
+    const int base = ctx.usb_powered ? config_.usb_brightness : config_.bat_brightness;
+    return static_cast<uint8_t>(std::max(30, std::min(255, base + bright_offset_)));
+}
+
 void NavApp::on_start(const AppContext & ctx)
 {
-    (void)ctx;
-    if (started_) {
-        return;
-    }
+    if (started_) return;
     started_ = true;
+    last_tick_ms_ = ctx.now_ms;
+
+    if (!load_nav_config(config_)) {
+        reset_nav_config(config_);
+        log_event("Loaded default Wayfinder v2 config");
+    } else {
+        log_event("Loaded NVS config");
+    }
 
     if (!face_.create(lv_screen_active())) {
         Serial.println("[nav] the face could not be created");
         return;
     }
+    apply_config_runtime();
+    face_.set_mode(static_cast<ui::NavScreenMode>(config_.default_mode));
+    face_.set_navigating(false);
+    face_.set_visible(true);
 
-    // Start the decode worker once.
     static TaskHandle_t task = nullptr;
     if (task == nullptr) {
-        xTaskCreatePinnedToCore(decode_task, "nav_jpeg", 4096, this, 2, &task,
-                                0);
+        xTaskCreatePinnedToCore(decode_task, "nav_jpeg", 4096, this, 2, &task, 0);
     }
 
-    hw::BleConfig config;
-    config.device_name = "M5StopWatch";
-    config.credit_window = TPATH_DEFAULT_CREDIT_WINDOW;
-    config.att_mtu = 517;
-    if (!ble_.begin(config,
+    hw::BleConfig ble_cfg;
+    ble_cfg.device_name = "M5StopWatch";
+    ble_cfg.credit_window = TPATH_DEFAULT_CREDIT_WINDOW;
+    ble_cfg.att_mtu = 517;
+    if (!ble_.begin(ble_cfg,
                     [this](const tpath::Frame & f) { on_ble_frame(f); },
                     [this](hw::BleEvent e) { on_ble_event(e); })) {
         Serial.println("[nav] the BLE radio did not start");
+        log_event("BLE start failed");
         return;
     }
     s_session_active = true;
+    log_event("Wayfinder v2 BLE advertising");
     Serial.println("[nav] navigation session started");
 }
 
 void NavApp::on_exit()
 {
-    release_radio();
-    {
-        std::lock_guard<std::mutex> guard(pending_lock_);
-        pending_frames_.clear();
-    }
-    pending_connected_ = false;
-    pending_disconnected_ = false;
-    face_.set_visible(false);
-    s_session_active = false;
-    started_ = false;
+    // Intentionally return to Wayfinder Standby rather than exposing Casio.
+    return_to_standby();
+}
+
+void NavApp::return_to_standby()
+{
+    model_.clear_route();
+    face_.clear();
+    face_.set_navigating(false);
+    face_.set_visible(true);
+    last_pre_step_idx_ = -1;
+    last_imm_step_idx_ = -1;
+    last_arrival_fired_ = false;
+    last_cam_on_ = false;
+    feedback_.play_mode_click();
+    log_event("Returned to Standby");
 }
 
 void NavApp::release_radio()
 {
-    if (!s_session_active) {
-        return;
-    }
+    if (!s_session_active) return;
     ble_.stop();
     s_session_active = false;
     Serial.println("[nav] the BLE radio was released");
 }
 
-void NavApp::on_sleep()
-{
-    // The radio stays on: a navigation session must keep receiving fixes.
-    // The template's light sleep is only entered on battery, and the
-    // integration glue skips it while a session is running.
-}
-
-void NavApp::on_wake()
-{
-}
+void NavApp::on_sleep() {}
+void NavApp::on_wake() {}
 
 void NavApp::on_ble_event(hw::BleEvent event)
 {
-    // The BLE stack calls this from its own task, which has almost no stack
-    // left (72 bytes were measured). Record the event; on_tick() acts on it.
     switch (event) {
-    case hw::BleEvent::Connected:
-        pending_connected_ = true;
-        break;
-    case hw::BleEvent::Disconnected:
-        pending_disconnected_ = true;
-        break;
-    default:
-        break;
+    case hw::BleEvent::Connected: pending_connected_ = true; break;
+    case hw::BleEvent::Disconnected: pending_disconnected_ = true; break;
+    default: break;
     }
 }
 
 void NavApp::on_ble_frame(const tpath::Frame & frame)
 {
-    // Hand the frame over and return. Parsing, logging and notifying all used
-    // to happen here, on the BLE stack's task: the measured headroom was 72
-    // bytes and a session died on a stack canary. on_tick() does the work on
-    // the main task instead, where there is room.
-    {
-        std::lock_guard<std::mutex> guard(pending_lock_);
-        pending_frames_.push_back(frame);
-    }
+    std::lock_guard<std::mutex> guard(pending_lock_);
+    pending_frames_.push_back(frame);
 }
 
 void NavApp::drain_pending()
 {
     if (pending_connected_) {
         pending_connected_ = false;
-        // The cumulative ACK window belongs to the link that created it. A new
-        // central starts its own sequence space, so an ack_seq left over from
-        // the previous link would tell the phone that frames it never sent
-        // were received. The watch's own outbound sequence keeps counting: a
-        // receiver that de-duplicates would otherwise drop the first frames of
-        // a new session as repeats.
+        ble_connected_ = true;
         have_ack_ = false;
         ack_seq_ = 0;
         ack_bitmap_ = 0;
         model_.clear_route();
+        face_.clear();
+        feedback_.play_ble_linked();
+        log_event("Phone connected");
     }
     if (pending_disconnected_) {
         pending_disconnected_ = false;
-        // Anything that was still queued belongs to a link that is gone.
+        ble_connected_ = false;
         std::lock_guard<std::mutex> guard(pending_lock_);
         pending_frames_.clear();
         model_.enter_sleep();
+        face_.clear();
+        log_event("Phone disconnected");
         return;
     }
 
@@ -209,7 +237,6 @@ void NavApp::drain_pending()
 
 void NavApp::process_frame(const tpath::Frame & frame)
 {
-    // Sequence bookkeeping for the cumulative ACK.
     if (have_ack_) {
         const uint16_t delta = static_cast<uint16_t>(frame.seq - ack_seq_);
         if (delta > 0 && delta < 32) {
@@ -219,6 +246,9 @@ void NavApp::process_frame(const tpath::Frame & frame)
 
     if (frame.type == TPATH_MSG_ROUTE_META) {
         route_decode_start_ms_ = millis();
+        last_pre_step_idx_ = -1;
+        last_imm_step_idx_ = -1;
+        last_arrival_fired_ = false;
     }
     if (frame.type == TPATH_MSG_BASEMAP_BEGIN) {
         handle_basemap_begin(frame);
@@ -229,10 +259,15 @@ void NavApp::process_frame(const tpath::Frame & frame)
     }
 
     model_.on_frame(frame);
+    if (frame.type == TPATH_MSG_ROUTE_CLEAR) {
+        face_.clear();
+        last_pre_step_idx_ = -1;
+        last_imm_step_idx_ = -1;
+        last_arrival_fired_ = false;
+        last_cam_on_ = false;
+        log_event("Route cleared");
+    }
 
-    // A hazard is the one frame whose effect is invisible from the host: the
-    // phone gets no acknowledgement and the watch sends nothing back. Log it
-    // so a real-hardware run can prove the alert reached the panel.
     if (frame.type == TPATH_MSG_HAZARD) {
         tpath::Hazard hazard;
         if (tpath::parse_hazard(frame, hazard)) {
@@ -240,28 +275,17 @@ void NavApp::process_frame(const tpath::Frame & frame)
                           static_cast<unsigned>(hazard.kind),
                           static_cast<unsigned>(hazard.speed_limit_kmh),
                           static_cast<unsigned>(hazard.distance_m));
-        } else {
-            Serial.println("[nav] a hazard frame could not be parsed");
         }
     }
 
-    if (model_.take_hello_event()) {
-        send_hello_ack();
-    }
+    if (model_.take_hello_event()) send_hello_ack();
     if (model_.take_route_ready_event()) {
         route_decode_ms_ = millis() - route_decode_start_ms_;
         send_route_ready();
+        log_event("Route ready");
     }
-    // The model refuses frames it cannot use (a bad chunk index, a polyline
-    // that will not decode, a truncated object). Say so instead of going quiet:
-    // a silent watch leaves the phone waiting with no idea what went wrong.
     const uint16_t err = model_.take_error_event();
-    if (err != 0) {
-        send_error(err, error_text(err));
-    }
-    // BASEMAP_READY is raised by the model once the JPEG has been decoded
-    // into pixels, not when the CRC passed: the phone must not be told the
-    // map is ready while the screen is still empty.
+    if (err != 0) send_error(err, error_text(err));
 
     if (frame.acked()) {
         if (!have_ack_) {
@@ -273,9 +297,7 @@ void NavApp::process_frame(const tpath::Frame & frame)
             if (delta >= 1 && delta < 33) {
                 ack_bitmap_ |= (1u << (delta - 1));
                 uint16_t advance = 0;
-                while (advance < 32 && (ack_bitmap_ & (1u << advance))) {
-                    ++advance;
-                }
+                while (advance < 32 && (ack_bitmap_ & (1u << advance))) ++advance;
                 if (advance > 0) {
                     ack_seq_ = static_cast<uint16_t>(ack_seq_ + advance);
                     ack_bitmap_ >>= advance;
@@ -294,21 +316,14 @@ void NavApp::process_frame(const tpath::Frame & frame)
 void NavApp::handle_basemap_begin(const tpath::Frame & frame)
 {
     tpath::BasemapBegin b;
-    if (!tpath::parse_basemap_begin(frame, b)) {
-        return;
-    }
-    // The decode worker reads jpeg_buffer_ and writes decoded_ on Core 0. If a
-    // second basemap arrived while it was running, freeing either buffer here
-    // would be a use-after-free. Refuse the new object instead: the map that
-    // is already on screen stays valid and the phone is told why.
+    if (!tpath::parse_basemap_begin(frame, b)) return;
     if (decode_requested_ || decode_busy_) {
         basemap_rejected_ = true;
-        Serial.println("[nav] a basemap arrived while one was still decoding");
         send_error(TPATH_ERR_STATE, "a basemap is still decoding");
         return;
     }
     basemap_rejected_ = false;
-    if (jpeg_buffer_ != nullptr) {
+    if (jpeg_buffer_) {
         heap_caps_free(jpeg_buffer_);
         jpeg_buffer_ = nullptr;
     }
@@ -331,16 +346,11 @@ void NavApp::handle_basemap_begin(const tpath::Frame & frame)
     if (b.jpeg_len > 0) {
         jpeg_buffer_ = static_cast<uint8_t *>(
             heap_caps_malloc(b.jpeg_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (jpeg_buffer_ == nullptr) {
-            // No PSRAM: fall back to internal RAM, and refuse anything
-            // larger than 96 KB so the watch does not die.
-            if (b.jpeg_len <= 96u * 1024u) {
-                jpeg_buffer_ = static_cast<uint8_t *>(
-                    heap_caps_malloc(b.jpeg_len, MALLOC_CAP_8BIT));
-            }
+        if (!jpeg_buffer_ && b.jpeg_len <= 96u * 1024u) {
+            jpeg_buffer_ = static_cast<uint8_t *>(
+                heap_caps_malloc(b.jpeg_len, MALLOC_CAP_8BIT));
         }
-        if (jpeg_buffer_ == nullptr) {
-            Serial.println("[nav] no memory for the basemap");
+        if (!jpeg_buffer_) {
             jpeg_capacity_ = 0;
             send_error(TPATH_ERR_NO_MEMORY, "no memory for the basemap");
         }
@@ -349,16 +359,11 @@ void NavApp::handle_basemap_begin(const tpath::Frame & frame)
 
 void NavApp::handle_basemap_chunk(const tpath::Frame & frame)
 {
-    uint16_t index = 0;
-    uint16_t count = 0;
+    uint16_t index = 0, count = 0;
     const uint8_t * data = nullptr;
     size_t len = 0;
-    if (!tpath::parse_chunk(frame, index, count, data, len)) {
-        return;
-    }
-    if (basemap_rejected_ || jpeg_buffer_ == nullptr) {
-        return;
-    }
+    if (!tpath::parse_chunk(frame, index, count, data, len)) return;
+    if (basemap_rejected_ || !jpeg_buffer_) return;
     if (count == 0 || index >= count) {
         send_error(TPATH_ERR_BAD_LENGTH, "a chunk index is out of range");
         return;
@@ -370,18 +375,12 @@ void NavApp::handle_basemap_chunk(const tpath::Frame & frame)
         return;
     }
     const size_t offset = static_cast<size_t>(index) * TPATH_MAX_CHUNK_PAYLOAD;
-    if (offset + len > jpeg_capacity_) {
-        return;
-    }
+    if (offset + len > jpeg_capacity_) return;
     std::memcpy(jpeg_buffer_ + offset, data, len);
 
-    // Retransmission is normal, so a plain byte counter cannot tell a complete
-    // object from one that lost a chunk and duplicated another.
     const size_t byte = index / 8u;
     const uint8_t mask = static_cast<uint8_t>(1u << (index % 8u));
-    if ((jpeg_seen_[byte] & mask) != 0) {
-        return;
-    }
+    if (jpeg_seen_[byte] & mask) return;
     jpeg_seen_[byte] = static_cast<uint8_t>(jpeg_seen_[byte] | mask);
     ++jpeg_chunks_seen_;
     jpeg_received_ += len;
@@ -389,9 +388,7 @@ void NavApp::handle_basemap_chunk(const tpath::Frame & frame)
 
 void NavApp::handle_basemap_end(const tpath::Frame & frame)
 {
-    if (frame.payload.size() < TPATH_BASEMAP_END_SIZE) {
-        return;
-    }
+    if (frame.payload.size() < TPATH_BASEMAP_END_SIZE) return;
     uint32_t id = 0;
     uint16_t crc = 0;
     std::memcpy(&id, frame.payload.data(), 4);
@@ -402,41 +399,30 @@ void NavApp::handle_basemap_end(const tpath::Frame & frame)
         basemap_rejected_ = false;
         return;
     }
-    if (jpeg_buffer_ == nullptr ||
-        jpeg_chunk_count_ == 0 ||
+    if (!jpeg_buffer_ || jpeg_chunk_count_ == 0 ||
         jpeg_chunks_seen_ != jpeg_chunk_count_ ||
         jpeg_received_ != jpeg_expected_) {
-        Serial.println("[nav] the basemap transfer was incomplete");
         send_error(TPATH_ERR_TIMEOUT, "the basemap transfer was incomplete");
         return;
     }
-    // Exactly the announced length: counting duplicates used to make this read
-    // past the end of the allocation.
     const uint16_t computed = tpath_crc16(jpeg_buffer_, jpeg_expected_);
     if (computed != crc) {
-        Serial.printf("[nav] basemap CRC %04x != %04x\n", computed, crc);
         send_error(TPATH_ERR_CRC, "the basemap CRC did not match");
         return;
     }
-
-    // Allocate the RGB565 destination and hand the job to the worker. The
-    // panel size is whatever the display reported at runtime: never assume
-    // 466 or 468.
     const int w = map_w_ > 0 ? map_w_ : face_.panel_width();
     const int h = map_h_ > 0 ? map_h_ : face_.panel_height();
     if (w <= 0 || h <= 0) {
-        Serial.println("[nav] the panel size is unknown");
         send_error(TPATH_ERR_STATE, "the panel size is unknown");
         return;
     }
-    if (decoded_ != nullptr) {
+    if (decoded_) {
         heap_caps_free(decoded_);
         decoded_ = nullptr;
     }
     decoded_ = static_cast<uint16_t *>(
         heap_caps_malloc(hw::rgb565_bytes(w, h), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (decoded_ == nullptr) {
-        Serial.println("[nav] no memory for the decoded basemap");
+    if (!decoded_) {
         send_error(TPATH_ERR_NO_MEMORY, "no memory for the decoded basemap");
         return;
     }
@@ -447,11 +433,7 @@ void NavApp::handle_basemap_end(const tpath::Frame & frame)
 
 bool NavApp::take_decode_request()
 {
-    if (!decode_requested_) {
-        return false;
-    }
-    // Flip both flags together so the BLE task never sees a window where the
-    // job was taken but not yet marked as running.
+    if (!decode_requested_) return false;
     decode_requested_ = false;
     decode_busy_ = true;
     return true;
@@ -459,18 +441,12 @@ bool NavApp::take_decode_request()
 
 void NavApp::run_decode_job()
 {
-    const uint8_t * jpeg = jpeg_buffer_;
-    const size_t jpeg_len = jpeg_expected_;
-    uint16_t * target = decoded_;
-    const int w = decoded_w_;
-    const int h = decoded_h_;
-
-    const uint32_t started_ms = millis();
+    const uint32_t t0 = millis();
     bool ok = false;
-    if (jpeg != nullptr && target != nullptr && jpeg_len > 0) {
-        ok = hw::decode_jpeg_rgb565(jpeg, jpeg_len, target, w, h);
+    if (jpeg_buffer_ && decoded_ && jpeg_expected_ > 0) {
+        ok = hw::decode_jpeg_rgb565(jpeg_buffer_, jpeg_expected_, decoded_, decoded_w_, decoded_h_);
     }
-    decode_ms_ = millis() - started_ms;
+    decode_ms_ = millis() - t0;
     decode_ok_ = ok;
     decode_busy_ = false;
     decode_done_ = true;
@@ -478,51 +454,75 @@ void NavApp::run_decode_job()
 
 void NavApp::service_decode()
 {
-    if (!decode_done_) {
-        return;
-    }
+    if (!decode_done_) return;
     decode_done_ = false;
-    if (!decode_ok_ || decoded_ == nullptr) {
-        Serial.println("[nav] the basemap could not be decoded");
-        // The buffer is useless now: give the PSRAM back instead of holding
-        // 1.75 MB for a map that will never be drawn.
-        if (decoded_ != nullptr) {
-            heap_caps_free(decoded_);
-            decoded_ = nullptr;
-        }
-        decoded_w_ = 0;
-        decoded_h_ = 0;
-        // BASEMAP_READY only reports that the bytes passed the CRC, so
-        // without this the phone would believe it is navigating with a map
-        // that was never decoded.
+    if (!decode_ok_ || !decoded_) {
+        if (decoded_) { heap_caps_free(decoded_); decoded_ = nullptr; }
+        decoded_w_ = decoded_h_ = 0;
         model_.on_basemap_decoded(false);
         send_error(TPATH_ERR_JPEG_DECODE, "the basemap could not be decoded");
         return;
     }
     basemap_decode_ms_ = decode_ms_;
-    // The face adopts the PSRAM buffer: it must not be copied a second time,
-    // and the face must not outlive the buffer it draws from.
     if (!face_.set_basemap(decoded_, decoded_w_, decoded_h_, map_bounds_)) {
         heap_caps_free(decoded_);
     }
     decoded_ = nullptr;
-    // The route may have arrived before the basemap: redraw it on top.
-    face_.set_route(model_.route(), model_.route_bounds(),
-                    model_.route_is_geometry_only());
-    // Only now is the map really on the screen, so only now is it ready.
+    face_.set_route(model_.route(), model_.route_bounds(), model_.route_is_geometry_only());
     model_.on_basemap_decoded(true);
-    if (model_.take_basemap_ready_event()) {
-        send_basemap_ready();
-    }
+    if (model_.take_basemap_ready_event()) send_basemap_ready();
+    log_event("Basemap ready");
     Serial.println("[nav] the basemap is ready");
+}
+
+void NavApp::service_alerts(uint32_t now_ms)
+{
+    const nav::StepInfo * step = model_.next_step();
+    if (step != nullptr && model_.has_route()) {
+        const double d = model_.distance_to_next_step_m();
+        if (step->maneuver == TPATH_MAN_ARRIVE && d >= 0.0 && d <= 30.0 && !last_arrival_fired_) {
+            last_arrival_fired_ = true;
+            feedback_.play_arrival();
+            log_event("Alert: arrival");
+        } else if (d >= 0.0 && d <= config_.imminent_m && last_imm_step_idx_ != step->index) {
+            last_imm_step_idx_ = step->index;
+            feedback_.play_turn_imminent(step->maneuver);
+        } else if (d >= 0.0 && d <= config_.pre_turn_m && last_pre_step_idx_ != step->index) {
+            last_pre_step_idx_ = step->index;
+            feedback_.play_turn_pre(step->maneuver);
+        }
+    }
+
+    const bool cam_on = model_.hazard().kind != TPATH_HAZARD_NONE;
+    if (cam_on && !last_cam_on_ && config_.camera_alert) {
+        feedback_.play_speed_camera();
+        log_event("Alert: speed camera");
+    }
+    last_cam_on_ = cam_on;
+
+    if (config_.offroute_alert && model_.off_route(60.0) &&
+        (now_ms - last_offroute_ms_ >= 15000u)) {
+        last_offroute_ms_ = now_ms;
+        feedback_.play_off_route();
+        log_event("Alert: off route");
+    }
+}
+
+void NavApp::request_zoom_change(int delta, uint32_t now_ms)
+{
+    const int next_step = std::max(0, std::min(2, face_.zoom_step() + delta));
+    face_.set_zoom_step(next_step, now_ms);
+    req_zoom_ = std::max(13, std::min(18, req_zoom_ + delta));
+    tpath::Frame frame = tpath::make_request(TPATH_REQ_RECENTER, static_cast<uint16_t>(req_zoom_));
+    frame.seq = out_seq_++;
+    ble_.send(frame);
+    feedback_.play_mode_click();
 }
 
 void NavApp::send_hello_ack()
 {
     tpath::HelloAck ack;
     ack.proto_version = TPATH_PROTO_VERSION;
-    // A refused handshake still gets an answer: the phone is told accepted=0
-    // and why, instead of waiting forever for a reply that never comes.
     const bool accepted = model_.hello_accepted();
     ack.accepted = accepted ? 1 : 0;
     ack.reason = accepted ? TPATH_REJECT_OK : TPATH_REJECT_BAD_VERSION;
@@ -531,9 +531,8 @@ void NavApp::send_hello_ack()
                      TPATH_WATCH_CAP_STEP_ICONS;
     ack.att_mtu = ble_.att_mtu();
     ack.credit_window = TPATH_DEFAULT_CREDIT_WINDOW;
-    ack.watch_app_version = 0x0201;
-    ack.free_psram_kb = static_cast<uint16_t>(
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
+    ack.watch_app_version = 0x0202;
+    ack.free_psram_kb = static_cast<uint16_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
     tpath::Frame frame = tpath::make_hello_ack(ack);
     frame.seq = out_seq_++;
     ble_.send(frame);
@@ -565,8 +564,6 @@ void NavApp::send_error(uint16_t code, const char * text)
         code, 0, text != nullptr ? std::string(text) : std::string());
     frame.seq = out_seq_++;
     ble_.send(frame);
-    Serial.printf("[nav] error %04x: %s\n", static_cast<unsigned>(code),
-                  text != nullptr ? text : "");
 }
 
 void NavApp::send_state(uint32_t now_ms)
@@ -576,10 +573,8 @@ void NavApp::send_state(uint32_t now_ms)
     st.reason = 0;
     st.battery_pct = 0;
     st.rssi_dbm = static_cast<int8_t>(ble_.rssi_dbm());
-    st.free_psram_kb = static_cast<uint16_t>(
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
-    st.free_dram_kb = static_cast<uint16_t>(
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024u);
+    st.free_psram_kb = static_cast<uint16_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
+    st.free_dram_kb = static_cast<uint16_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024u);
     st.uptime_s = now_ms / 1000u;
     tpath::Frame frame = tpath::make_state(st);
     frame.seq = out_seq_++;
@@ -588,33 +583,91 @@ void NavApp::send_state(uint32_t now_ms)
 
 void NavApp::on_tick(const AppContext & ctx)
 {
-    if (!started_) {
-        return;
-    }
-    service_decode();
-    // Everything the phone sent arrives here, on the main task.
-    drain_pending();
+    if (!started_) return;
+    const uint32_t dt_ms = ctx.now_ms - last_tick_ms_;
+    last_tick_ms_ = ctx.now_ms;
 
+    feedback_.tick(ctx.now_ms);
+    service_decode();
+    drain_pending();
     model_.tick(ctx.now_ms);
 
-    // Keep the face in step with the model. The navigation screen only takes
-    // over the watch face once there is something to navigate, so the base
-    // firmware's own dial stays visible until a route arrives.
+    // Lean-angle tracking & peak record.
+    lean_cur_deg_ = ctx.lean_deg - lean_zero_deg_;
+    if (lean_cur_deg_ < 0.0f && -lean_cur_deg_ > lean_peak_left_) {
+        lean_peak_left_ = -lean_cur_deg_;
+    } else if (lean_cur_deg_ > 0.0f && lean_cur_deg_ > lean_peak_right_) {
+        lean_peak_right_ = lean_cur_deg_;
+    }
+
+    // Max speed & trip stopwatch.
+    const uint16_t cur_kmh = static_cast<uint16_t>(
+        std::lround((static_cast<double>(model_.speed_cms()) / 100.0) * 3.6));
+    if (cur_kmh > max_kmh_) max_kmh_ = cur_kmh;
+    if (trip_running_ && dt_ms < 5000u) {
+        trip_elapsed_ms_ += dt_ms;
+        trip_distance_m_ += (static_cast<double>(model_.speed_cms()) / 100.0) * (dt_ms / 1000.0);
+    }
+
+    // Standby burn-in shift once per minute when on battery.
+    const uint32_t cur_min = ctx.now_ms / 60000u;
+    if (!ctx.usb_powered && cur_min != last_shift_min_) {
+        last_shift_min_ = cur_min;
+        static const int8_t kShifts[4][2] = {{0, 0}, {3, 0}, {0, 3}, {-3, 0}};
+        face_.set_standby_shift(kShifts[cur_min & 3][0], kShifts[cur_min & 3][1]);
+    } else if (ctx.usb_powered) {
+        face_.set_standby_shift(0, 0);
+    }
+
+    // Auto theme switch (night between 20:00 and 06:59 when theme == 2).
+    if (config_.theme == 2) {
+        const std::time_t now_sys = std::time(nullptr);
+        struct tm lt{};
+#ifdef _WIN32
+        const bool ok = (now_sys >= 1577836800 && localtime_s(&lt, &now_sys) == 0);
+#else
+        const bool ok = (now_sys >= 1577836800 && localtime_r(&now_sys, &lt) != nullptr);
+#endif
+        if (ok) {
+            face_.set_night_mode(lt.tm_hour >= 20 || lt.tm_hour < 7);
+        }
+    }
+
     const nav::State state = model_.state();
+    const bool has_content = model_.has_route() || model_.basemap().valid;
     const bool navigating =
-        state == nav::State::RouteReady || state == nav::State::BasemapLoading ||
-        state == nav::State::Navigating || state == nav::State::Degraded;
-    // SET_VIEW reaches the model but used to stop there, so the watch stayed
-    // north-up however the phone asked it to draw.
+        has_content &&
+        (state == nav::State::RouteReady || state == nav::State::BasemapLoading ||
+         state == nav::State::Navigating || state == nav::State::Degraded);
+
     face_.set_view_mode(model_.view_mode());
-    face_.set_visible(navigating);
-    face_.set_route(model_.route(), model_.route_bounds(),
-                    model_.route_is_geometry_only());
+    face_.set_navigating(navigating);
+    face_.set_visible(true);
+    face_.set_route(model_.route(), model_.route_bounds(), model_.route_is_geometry_only());
     if (model_.has_fix()) {
-        face_.set_position(model_.position(),
-                           model_.bearing_deg_x10() / 10.0, true);
+        face_.set_position(model_.position(), model_.bearing_deg_x10() / 10.0, true);
     }
     face_.update_hud(model_);
+
+    ui::TelemetryData td;
+    td.lean_deg = lean_cur_deg_;
+    td.peak_left_deg = lean_peak_left_;
+    td.peak_right_deg = lean_peak_right_;
+    td.trip_s = trip_elapsed_ms_ / 1000u;
+    td.trip_m = trip_distance_m_;
+    td.trip_running = trip_running_;
+    td.max_kmh = max_kmh_;
+    td.battery_pct = ctx.battery_pct;
+    td.battery_valid = ctx.battery_valid;
+    td.usb_powered = ctx.usb_powered;
+    td.sound_on = config_.sound_enabled;
+    td.ble_connected = ble_connected_;
+    td.now_ms = ctx.now_ms;
+    face_.update_telemetry(td);
+
+    if (navigating) {
+        service_alerts(ctx.now_ms);
+    }
 
     if (ctx.now_ms - last_state_ms_ >= 1000u) {
         last_state_ms_ = ctx.now_ms;
@@ -630,29 +683,308 @@ void NavApp::on_tick(const AppContext & ctx)
 
 bool NavApp::on_button(ButtonId btn, ButtonEvent ev, const AppContext & ctx)
 {
-    (void)ctx;
-    if (ev == ButtonEvent::ShortPress && btn == ButtonId::LeftA) {
-        // Ask the phone for a fresh basemap centred on the driver.
-        tpath::Frame frame = tpath::make_request(TPATH_REQ_RECENTER, 15);
-        frame.seq = out_seq_++;
-        ble_.send(frame);
+    const bool nav = face_.navigating();
+    const ui::NavScreenMode m = face_.mode();
+
+    if (btn == ButtonId::RightB) {
+        if (ev == ButtonEvent::LongPress) {
+            if (nav) return_to_standby();
+            return true;  // Never open Casio!
+        }
+        if (ev == ButtonEvent::ShortPress) {
+            if (nav) {
+                face_.cycle_mode(1);
+                feedback_.play_mode_click();
+            } else {
+                face_.set_night_mode(!face_.night_mode());
+                feedback_.play_mode_click();
+            }
+            return true;
+        }
         return true;
     }
-    if (ev == ButtonEvent::LongPress && btn == ButtonId::RightB) {
-        // Leave navigation and give the radio's memory back.
-        on_exit();
+
+    // LeftA
+    if (ev == ButtonEvent::LongPress) {
+        if (nav && m == ui::NavScreenMode::Telemetry) {
+            lean_zero_deg_ = ctx.lean_deg;
+            lean_peak_left_ = 0.0f;
+            lean_peak_right_ = 0.0f;
+            trip_elapsed_ms_ = 0;
+            trip_distance_m_ = 0.0;
+            max_kmh_ = 0;
+            feedback_.play_mode_click();
+            log_event("Lean zeroed & trip reset");
+        } else {
+            tpath::Frame frame = tpath::make_request(TPATH_REQ_RECENTER, static_cast<uint16_t>(req_zoom_));
+            frame.seq = out_seq_++;
+            ble_.send(frame);
+            feedback_.play_mode_click();
+        }
         return true;
     }
-    return false;
+
+    if (ev == ButtonEvent::ShortPress) {
+        if (!nav) {
+            bright_offset_ = (bright_offset_ >= 0) ? -40 : 0;
+            M5.Display.setBrightness(desired_brightness(ctx));
+            feedback_.play_mode_click();
+        } else if (m == ui::NavScreenMode::Map) {
+            const int next = (face_.zoom_step() + 1) % 3;
+            const int delta = next - face_.zoom_step();
+            request_zoom_change(delta, ctx.now_ms);
+        } else if (m == ui::NavScreenMode::Telemetry) {
+            trip_running_ = !trip_running_;
+            feedback_.play_mode_click();
+        } else {
+            config_.sound_enabled = !config_.sound_enabled;
+            feedback_.apply_config(config_);
+            save_nav_config(config_);
+            feedback_.play_mode_click();
+        }
+        return true;
+    }
+    return true;
 }
 
 bool NavApp::on_touch(int16_t x, int16_t y, const AppContext & ctx)
 {
-    (void)ctx;
+    return on_gesture(TouchGesture::Tap, x, y, ctx);
+}
+
+bool NavApp::on_gesture(TouchGesture gesture, int16_t x, int16_t y,
+                        const AppContext & ctx)
+{
+    const bool nav = face_.navigating();
+    const ui::NavScreenMode m = face_.mode();
+
+    if (gesture == TouchGesture::SwipeLeft || gesture == TouchGesture::SwipeRight) {
+        if (nav) {
+            face_.cycle_mode(gesture == TouchGesture::SwipeLeft ? 1 : -1);
+            feedback_.play_mode_click();
+        } else {
+            face_.set_night_mode(!face_.night_mode());
+            feedback_.play_mode_click();
+        }
+        return true;
+    }
+    if (gesture == TouchGesture::PinchOut || gesture == TouchGesture::PinchIn) {
+        if (nav && m == ui::NavScreenMode::Map) {
+            request_zoom_change(gesture == TouchGesture::PinchOut ? 1 : -1, ctx.now_ms);
+        }
+        return true;
+    }
+    if (gesture == TouchGesture::SwipeUp || gesture == TouchGesture::SwipeDown) {
+        const bool up = (gesture == TouchGesture::SwipeUp);
+        if (nav && m == ui::NavScreenMode::Map) {
+            request_zoom_change(up ? 1 : -1, ctx.now_ms);
+        } else if (nav && m == ui::NavScreenMode::Telemetry) {
+            lean_peak_left_ = 0.0f;
+            lean_peak_right_ = 0.0f;
+            trip_elapsed_ms_ = 0;
+            trip_distance_m_ = 0.0;
+            max_kmh_ = 0;
+            feedback_.play_mode_click();
+        } else {
+            bright_offset_ = std::max(-80, std::min(60, bright_offset_ + (up ? 25 : -25)));
+            M5.Display.setBrightness(desired_brightness(ctx));
+        }
+        return true;
+    }
+
+    // Tap
+    if (nav && m == ui::NavScreenMode::Telemetry) {
+        const ui::TelemetryAction act = face_.hit_test_telemetry(x, y);
+        if (act == ui::TelemetryAction::ToggleTheme) {
+            face_.set_night_mode(!face_.night_mode());
+            config_.theme = face_.night_mode() ? 1 : 0;
+            save_nav_config(config_);
+            feedback_.play_mode_click();
+            return true;
+        }
+        if (act == ui::TelemetryAction::ToggleSound) {
+            config_.sound_enabled = !config_.sound_enabled;
+            feedback_.apply_config(config_);
+            save_nav_config(config_);
+            feedback_.play_mode_click();
+            return true;
+        }
+        if (act == ui::TelemetryAction::ZeroLean) {
+            lean_zero_deg_ = ctx.lean_deg;
+            lean_peak_left_ = 0.0f;
+            lean_peak_right_ = 0.0f;
+            feedback_.play_mode_click();
+            log_event("Lean angle zeroed");
+            return true;
+        }
+    }
+
     tpath::Frame frame = tpath::make_ui_event(TPATH_UI_TAP, x, y);
     frame.seq = out_seq_++;
     ble_.send(frame);
     return true;
+}
+
+bool NavApp::take_erase_coredump_request()
+{
+    if (!erase_coredump_req_) return false;
+    erase_coredump_req_ = false;
+    return true;
+}
+
+void NavApp::poll_serial(const AppContext & ctx)
+{
+    while (Serial.available() > 0) {
+        const int ch = Serial.read();
+        if (ch < 0) break;
+        if (ch == '\n') {
+            if (!serial_overflow_ && serial_len_ > 0) {
+                if (serial_buf_[serial_len_ - 1] == '\r') --serial_len_;
+                serial_buf_[serial_len_] = '\0';
+                process_serial_line(serial_buf_, serial_len_, ctx);
+            }
+            serial_len_ = 0;
+            serial_overflow_ = false;
+            continue;
+        }
+        if (serial_overflow_) continue;
+        if (serial_len_ + 1 >= kSerialCap) {
+            serial_overflow_ = true;
+            continue;
+        }
+        serial_buf_[serial_len_++] = static_cast<char>(ch);
+    }
+}
+
+void NavApp::process_serial_line(const char * line, size_t len, const AppContext & ctx)
+{
+    if (!line || len < 2 || line[0] != '{') return;
+
+    auto has_cmd = [&](const char * name) -> bool {
+        char needle[40];
+        std::snprintf(needle, sizeof(needle), "\"cmd\":\"%s\"", name);
+        if (std::strstr(line, needle) != nullptr) return true;
+        std::snprintf(needle, sizeof(needle), "\"cmd\": \"%s\"", name);
+        return std::strstr(line, needle) != nullptr;
+    };
+
+    if (has_cmd("ping")) {
+        Serial.println("@JSON:{\"ok\":true,\"cmd\":\"ping\",\"board\":\"M5StopWatch\",\"app\":\"wayfinder\",\"fw_version\":\"2.0.0\"}");
+        return;
+    }
+    if (has_cmd("get_status")) {
+        Serial.printf(
+            "@JSON:{\"ok\":true,\"cmd\":\"get_status\",\"fw_version\":\"2.0.0\","
+            "\"battery_pct\":%u,\"battery_valid\":%s,\"battery_mv\":%u,\"vbus_mv\":%u,"
+            "\"usb_powered\":%s,\"dram_kb\":%u,\"psram_kb\":%u,"
+            "\"ble_connected\":%s,\"mode\":%u,\"navigating\":%s,"
+            "\"lean_deg\":%.1f,\"peak_left\":%.1f,\"peak_right\":%.1f,"
+            "\"max_kmh\":%u,\"coredump\":%s}\n",
+            static_cast<unsigned>(ctx.battery_pct),
+            ctx.battery_valid ? "true" : "false",
+            static_cast<unsigned>(ctx.battery_mv),
+            static_cast<unsigned>(ctx.vbus_mv),
+            ctx.usb_powered ? "true" : "false",
+            static_cast<unsigned>(ctx.free_dram_kb),
+            static_cast<unsigned>(ctx.free_psram_kb),
+            ble_connected_ ? "true" : "false",
+            static_cast<unsigned>(face_.mode()),
+            face_.navigating() ? "true" : "false",
+            static_cast<double>(lean_cur_deg_),
+            static_cast<double>(lean_peak_left_),
+            static_cast<double>(lean_peak_right_),
+            static_cast<unsigned>(max_kmh_),
+            ctx.coredump_present ? "true" : "false");
+        return;
+    }
+    if (has_cmd("get_nav_config")) {
+        char buf[384];
+        if (format_nav_config_json(config_, buf, sizeof(buf))) {
+            Serial.printf("@JSON:{\"ok\":true,\"cmd\":\"get_nav_config\",\"config\":%s}\n", buf);
+        } else {
+            Serial.println("@JSON:{\"ok\":false,\"cmd\":\"get_nav_config\"}");
+        }
+        return;
+    }
+    if (has_cmd("set_nav_config")) {
+        NavConfig next = config_;
+        const bool ok = parse_nav_config_json(line, len, next) && save_nav_config(next);
+        if (ok) {
+            config_ = next;
+            apply_config_runtime();
+            M5.Display.setBrightness(desired_brightness(ctx));
+            log_event("Config saved via USB");
+        }
+        Serial.printf("@JSON:{\"ok\":%s,\"cmd\":\"set_nav_config\"}\n", ok ? "true" : "false");
+        return;
+    }
+    if (has_cmd("sync_time")) {
+        const char * p = std::strstr(line, "\"epoch\"");
+        if (p != nullptr) {
+            p = std::strchr(p, ':');
+            if (p != nullptr) {
+                const long long ep = std::strtoll(p + 1, nullptr, 10);
+                if (ep >= 1577836800LL) {
+                    const time_t epoch_t = static_cast<time_t>(ep);
+#ifndef _WIN32
+                    struct timeval tv{};
+                    tv.tv_sec = epoch_t;
+                    settimeofday(&tv, nullptr);
+                    setenv("TZ", config_.tz, 1);
+                    tzset();
+#endif
+                    if (M5.Rtc.isEnabled()) {
+                        struct tm utc{};
+#ifdef _WIN32
+                        if (gmtime_s(&utc, &epoch_t) == 0) M5.Rtc.setDateTime(&utc);
+#else
+                        if (gmtime_r(&epoch_t, &utc) != nullptr) M5.Rtc.setDateTime(&utc);
+#endif
+                    }
+                    log_event("Clock synced via USB");
+                    Serial.println("@JSON:{\"ok\":true,\"cmd\":\"sync_time\"}");
+                    return;
+                }
+            }
+        }
+        Serial.println("@JSON:{\"ok\":false,\"cmd\":\"sync_time\"}");
+        return;
+    }
+    if (has_cmd("get_logs")) {
+        Serial.print("@JSON:{\"ok\":true,\"cmd\":\"get_logs\",\"logs\":[");
+        for (size_t i = 0; i < log_count_; ++i) {
+            const size_t idx = (log_head_ + i) % kMaxLogs;
+            if (i > 0) Serial.print(",");
+            Serial.printf("\"%s\"", logs_[idx]);
+        }
+        Serial.println("]}");
+        return;
+    }
+    if (has_cmd("erase_coredump")) {
+        erase_coredump_req_ = true;
+        log_event("Coredump erase requested");
+        Serial.println("@JSON:{\"ok\":true,\"cmd\":\"erase_coredump\"}");
+        return;
+    }
+    if (has_cmd("nav_action")) {
+        if (std::strstr(line, "\"test_left\"")) feedback_.play_turn_pre(TPATH_MAN_TURN_LEFT);
+        else if (std::strstr(line, "\"test_right\"")) feedback_.play_turn_pre(TPATH_MAN_TURN_RIGHT);
+        else if (std::strstr(line, "\"test_camera\"")) feedback_.play_speed_camera();
+        else if (std::strstr(line, "\"test_arrival\"")) feedback_.play_arrival();
+        else if (std::strstr(line, "\"cycle_mode\"")) face_.cycle_mode(1);
+        else if (std::strstr(line, "\"toggle_night\"")) face_.set_night_mode(!face_.night_mode());
+        else if (std::strstr(line, "\"zero_lean\"")) {
+            lean_zero_deg_ = ctx.lean_deg;
+            lean_peak_left_ = 0.0f;
+            lean_peak_right_ = 0.0f;
+        } else {
+            Serial.println("@JSON:{\"ok\":false,\"cmd\":\"nav_action\",\"error\":\"unknown\"}");
+            return;
+        }
+        Serial.println("@JSON:{\"ok\":true,\"cmd\":\"nav_action\"}");
+        return;
+    }
+    Serial.println("@JSON:{\"ok\":false,\"error\":\"unknown_cmd\"}");
 }
 
 }  // namespace watch

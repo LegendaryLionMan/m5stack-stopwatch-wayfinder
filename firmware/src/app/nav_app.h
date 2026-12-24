@@ -1,8 +1,4 @@
-// nav_app.h — the navigation application for the M5Stack StopWatch.
-//
-// Implements the template's WatchApp lifecycle. It owns the BLE link, the
-// navigation model and the LVGL face, and it is the only place in the
-// firmware that knows about all three.
+// nav_app.h — Wayfinder v2 navigation application (4 modes + NVS + USB hub).
 //
 // SPDX-License-Identifier: MIT
 #pragma once
@@ -11,11 +7,13 @@
 #include <mutex>
 #include <vector>
 
+#include "app/nav_config.h"
 #include "app/watch_app.h"
 #include "geo.h"
 #include "hw/device_ble.h"
 #include "nav_model.h"
 #include "ui/nav_face.h"
+#include "ui/nav_feedback.h"
 
 namespace watch {
 
@@ -25,46 +23,49 @@ public:
     ~NavApp() override;
 
     const char * id() const override { return "nav"; }
-    const char * title() const override { return "Navigation"; }
+    const char * title() const override { return "Wayfinder"; }
 
     void on_start(const AppContext & ctx) override;
     void on_tick(const AppContext & ctx) override;
     bool on_button(ButtonId btn, ButtonEvent ev, const AppContext & ctx) override;
     bool on_touch(int16_t x, int16_t y, const AppContext & ctx) override;
+    bool on_gesture(TouchGesture gesture, int16_t x, int16_t y,
+                    const AppContext & ctx) override;
     void on_sleep() override;
     void on_wake() override;
     void on_exit() override;
 
-    /// True while the navigation session owns the BLE radio. The watch face
-    /// must not start a Wi-Fi sync while this is true: Wi-Fi and BLE
-    /// together do not fit in the ESP32-S3's DRAM.
     static bool session_active();
+    bool navigating() const { return face_.visible() && face_.navigating(); }
+    uint8_t desired_brightness(const AppContext & ctx) const;
 
-    /// The navigation model, for the integration glue and for tests.
+    /// Handle USB Serial `@JSON` commands from quick-reference.html.
+    void poll_serial(const AppContext & ctx);
+    bool take_erase_coredump_request();
+
     nav::Model & model() { return model_; }
+    const NavConfig & config() const { return config_; }
 
-    /// Runs one JPEG decode. Called from the decode worker task; it must
-    /// never be called from the UI or the BLE task.
     void run_decode_job();
-    /// True when the decode worker has a job waiting.
     bool decode_pending() const { return decode_requested_; }
-    /// Take the job flag: returns true when there is work to do.
     bool take_decode_request();
 
 private:
-    /// Called by the BLE stack on its own task: hand the frame over, nothing
-    /// else. See drain_pending() for why.
     void on_ble_frame(const tpath::Frame & frame);
-    /// Called by the BLE stack on its own task: record the event only.
     void on_ble_event(hw::BleEvent event);
-    /// The real frame handling, on the main task.
     void process_frame(const tpath::Frame & frame);
-    /// Apply the queued link events and frames. Runs in on_tick().
     void drain_pending();
     void handle_basemap_begin(const tpath::Frame & frame);
     void handle_basemap_chunk(const tpath::Frame & frame);
     void handle_basemap_end(const tpath::Frame & frame);
     void service_decode();
+    void service_alerts(uint32_t now_ms);
+    void apply_config_runtime();
+    void request_zoom_change(int delta, uint32_t now_ms);
+    void return_to_standby();
+    void log_event(const char * msg);
+    void process_serial_line(const char * line, size_t len, const AppContext & ctx);
+
     void send_state(uint32_t now_ms);
     void send_hello_ack();
     void send_route_ready();
@@ -72,23 +73,20 @@ private:
     void send_error(uint16_t code, const char * text);
     void release_radio();
 
+    NavConfig config_;
     nav::Model model_;
     ui::NavFace face_;
+    ui::NavFeedback feedback_;
     hw::DeviceBle ble_;
 
-    // The basemap arrives as a JPEG in chunks and is decoded on a worker
-    // task, so the BLE callback never blocks.
+    // Basemap JPEG receive / decode worker state.
     uint8_t * jpeg_buffer_ = nullptr;
     size_t jpeg_capacity_ = 0;
     size_t jpeg_received_ = 0;
     uint32_t jpeg_expected_ = 0;
-    /// Chunk bookkeeping. Retransmission is normal, so a byte counter alone
-    /// cannot tell a complete object from a holed one.
     uint16_t jpeg_chunk_count_ = 0;
     uint16_t jpeg_chunks_seen_ = 0;
     std::vector<uint8_t> jpeg_seen_;
-    /// Set when a basemap was refused because one was still decoding; the
-    /// chunks and the END that follow are dropped.
     bool basemap_rejected_ = false;
     uint32_t map_id_ = 0;
     uint16_t map_crc_ = 0;
@@ -96,12 +94,10 @@ private:
     uint16_t map_h_ = 0;
     geo::Bounds map_bounds_{};
 
-    // Set by the decode worker, picked up by on_tick.
     volatile bool decode_requested_ = false;
     volatile bool decode_busy_ = false;
     volatile bool decode_done_ = false;
     volatile bool decode_ok_ = false;
-    /// How long the last decode actually took, measured by the worker.
     volatile uint32_t decode_ms_ = 0;
     uint16_t * decoded_ = nullptr;
     int decoded_w_ = 0;
@@ -112,19 +108,52 @@ private:
     uint32_t ack_bitmap_ = 0;
     bool have_ack_ = false;
     bool started_ = false;
+    bool ble_connected_ = false;
     uint32_t last_state_ms_ = 0;
     uint32_t last_ping_ms_ = 0;
+    uint32_t last_tick_ms_ = 0;
+    uint32_t last_shift_min_ = 0;
     uint32_t route_decode_start_ms_ = 0;
     uint32_t route_decode_ms_ = 0;
     uint32_t basemap_decode_ms_ = 0;
 
-    /// Frames and link events handed over by the BLE task, processed in
-    /// on_tick(). The BLE stack calls us from a task whose stack was measured
-    /// at 72 bytes of headroom, so nothing else happens on that task.
+    // Rider telemetry & trip stopwatch.
+    float lean_zero_deg_ = 0.0f;
+    float lean_cur_deg_ = 0.0f;
+    float lean_peak_left_ = 0.0f;
+    float lean_peak_right_ = 0.0f;
+    bool trip_running_ = false;
+    uint32_t trip_elapsed_ms_ = 0;
+    double trip_distance_m_ = 0.0;
+    uint16_t max_kmh_ = 0;
+    int req_zoom_ = 15;
+    int bright_offset_ = 0;
+
+    // Alert deduplication.
+    int last_pre_step_idx_ = -1;
+    int last_imm_step_idx_ = -1;
+    bool last_arrival_fired_ = false;
+    bool last_cam_on_ = false;
+    uint32_t last_offroute_ms_ = 0;
+
+    // USB Serial @JSON line buffer.
+    static constexpr size_t kSerialCap = 512;
+    char serial_buf_[kSerialCap] = {};
+    size_t serial_len_ = 0;
+    bool serial_overflow_ = false;
+
+    // Compact in-RAM log ring for Tab 3 diagnostics.
+    static constexpr size_t kMaxLogs = 24;
+    char logs_[kMaxLogs][64] = {};
+    size_t log_head_ = 0;
+    size_t log_count_ = 0;
+
+    // Queue handed over from Bluedroid callback task (never parse on BLE task!).
     std::mutex pending_lock_;
     std::vector<tpath::Frame> pending_frames_;
     volatile bool pending_connected_ = false;
     volatile bool pending_disconnected_ = false;
+    bool erase_coredump_req_ = false;
 };
 
 }  // namespace watch

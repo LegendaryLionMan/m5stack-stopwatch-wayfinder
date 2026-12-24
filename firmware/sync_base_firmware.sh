@@ -46,9 +46,10 @@ for source in "$ROOT"/core/*.h "$ROOT"/core/*.cpp; do
     sync_file "$source" "$BASE/core/${source##*/}"
 done
 sync_file "$ROOT/include/trip_path_protocol.h" "$BASE/include/trip_path_protocol.h"
-for source in "$ROOT"/firmware/src/app/nav_app.* "$ROOT"/firmware/src/hw/device_ble.* \
-    "$ROOT"/firmware/src/hw/device_jpeg.* "$ROOT"/firmware/src/hw/tjpgd.* \
-    "$ROOT/firmware/src/hw/tjpgdcnf.h" "$ROOT"/firmware/src/ui/nav_face.*; do
+for source in "$ROOT"/firmware/src/app/nav_app.* "$ROOT"/firmware/src/app/nav_config.* \
+    "$ROOT"/firmware/src/hw/device_ble.* "$ROOT"/firmware/src/hw/device_jpeg.* \
+    "$ROOT"/firmware/src/hw/tjpgd.* "$ROOT"/firmware/src/hw/tjpgdcnf.h \
+    "$ROOT"/firmware/src/ui/nav_face.* "$ROOT"/firmware/src/ui/nav_feedback.*; do
     sync_file "$source" "$BASE/${source#"$ROOT"/firmware/}"
 done
 

@@ -78,6 +78,29 @@ class LocationProvider(
         return LatLon(fix.latitude, fix.longitude)
     }
 
+    /**
+     * Return the live fix if available, otherwise the freshest cached
+     * platform GPS/network location.
+     */
+    @SuppressLint("MissingPermission")
+    fun bestKnownLocation(): LatLon? {
+        lastFix?.let { return LatLon(it.latitude, it.longitude) }
+        var best: Location? = null
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+            val candidate = try {
+                manager.getLastKnownLocation(provider)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (best == null || candidate.time > best.time) {
+                best = candidate
+            }
+        }
+        return best?.let { LatLon(it.latitude, it.longitude) }
+    }
+
     override fun onLocationChanged(location: Location) {
         val fix = Fix(
             latitude = location.latitude,

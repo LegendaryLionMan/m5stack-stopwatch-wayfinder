@@ -144,6 +144,8 @@ object TpathCodec {
 
     fun ping(token: Int): Frame = Frame(Tpath.MSG_PING, 0, 0, le32(token))
 
+    fun routeClear(): Frame = Frame(Tpath.MSG_ROUTE_CLEAR, 0, 0, ByteArray(0))
+
     fun routeMeta(
         routeId: Int,
         polylineLen: Int,

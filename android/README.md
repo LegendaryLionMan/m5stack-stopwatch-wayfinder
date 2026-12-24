@@ -3,9 +3,14 @@
 The phone is the brain of the system: it computes the route, renders the
 basemap and pushes both to the watch over BLE using TPATH/1.
 
+The app now acts as a zero-typing **Wayfinder Bridge**:
+- **Auto-Mirror (Option A):** reads ongoing turn-by-turn notifications from Google Maps, Waze, OsmAnd, Organic Maps, HERE WeGo, and Sygic, and pairs them with a live light-mode OSM basemap patch.
+- **1-Tap Share-to-Wayfinder (Option B):** accepts `ACTION_SEND` (`text/plain`) and `ACTION_VIEW` (`geo:`) shares straight from Google Maps, resolves the destination, computes the full royal-blue route (keyless OSRM + OSM tiles, or Google Routes/Static Maps if you save an API key), and streams it to the watch.
+
 The app has **no third-party runtime dependencies**. It uses only the Android
-framework: `BluetoothGatt` for the link, `LocationManager` for the position,
-`HttpURLConnection` for the two Google APIs and `org.json` for the responses.
+framework: `BluetoothGatt` for the link, `NotificationListenerService` for
+auto-mirroring, `LocationManager` for the position, `HttpURLConnection` for
+routing/tiles and `org.json` for the responses.
 
 ---
 
@@ -71,18 +76,13 @@ cannot be enabled for new Cloud projects.
 
 ## Using the app
 
-1. Start the watch. It advertises as `M5StopWatch` with the TPATH service
-   `9C7A0001-1E4D-4B8A-9F35-6C0E2A8D5B71`.
-2. Open the app, paste the API key, and enter the origin and the destination
-   as `latitude, longitude`.
-3. Press **Start navigation**.
+1. Power on the watch — it boots into **Wayfinder Standby** and advertises `M5StopWatch`.
+2. **Option A (zero-tap Auto-Mirror):** open Wayfinder, tap **Enable Notification Access**, grant Wayfinder access, and tap **Connect Watch**. Start navigating in Google Maps or Waze as usual.
+3. **Option B (1-tap full blue route):** in Google Maps, tap **Share → Wayfinder** on any destination. Wayfinder computes the full route with OSRM + OSM (or Google APIs if you entered an optional key in *Advanced / Test*).
+4. **Offline demo:** open *Advanced / Test* and tap **Run Offline Demo** to test without GPS or external apps.
 
-The app scans, connects, requests an ATT MTU of 517, sends `HELLO`, waits for
-the `HELLO_ACK`, then sends the route, the steps and the basemap, and finally
-streams a fix every second.
-
-The log panel shows what the watch reports: the handshake, the decoded route,
-the decoded basemap and the watch's state.
+The log panel shows the link state, active mode, handshake, decoded route,
+decoded basemap, and watch state.
 
 ## The files
 
@@ -91,9 +91,19 @@ the decoded basemap and the watch's state.
 | `tpath/TpathProtocol.kt` | The wire constants, mirroring the C header. |
 | `tpath/TpathCodec.kt` | Framing, the CRC and one builder or parser per message. |
 | `ble/TpathBleClient.kt` | The GATT central: scan, connect, subscribe, send. |
-| `data/GoogleRoutesClient.kt` | The Routes API. |
-| `data/GoogleStaticMapsClient.kt` | The Static Maps API. |
-| `data/LocationProvider.kt` | 1 Hz fixes from the framework LocationManager. |
+| `data/GoogleRoutesClient.kt` | Optional Google Routes API (when API key is set). |
+| `data/GoogleStaticMapsClient.kt` | Optional Google Static Maps API (when API key is set). |
+| `data/OsrmRoutesClient.kt` | Keyless OSRM driving router for Share-to-Wayfinder. |
+| `data/OsrmManeuverMapper.kt` | Pure-Kotlin OSRM maneuver & instruction mapper. |
+| `data/OsmBasemapClient.kt` | Keyless 936×936 OSM tile stitcher with 64-tile LRU cache & fallback grid. |
+| `data/WebMercatorMath.kt` | Pure-Kotlin Web Mercator math matching `core/geo.cpp`. |
+| `data/NavNotificationParser.kt` | Pure-Kotlin Google Maps / Waze / OsmAnd notification parser. |
+| `data/ManeuverIconClassifier.kt` | Pure-Kotlin arrow-icon classifier for icon-only notifications. |
+| `data/MirrorRouteBuilder.kt` | Pure-Kotlin single-turn route builder & republish throttle. |
+| `data/ShareDestinationParser.kt` | Pure-Kotlin parser for Google Maps URLs, short links, `geo:` URIs & text. |
+| `data/DestinationResolver.kt` | Redirect follower + Android Geocoder / Nominatim resolver. |
+| `NavNotificationListener.kt` | `NotificationListenerService` forwarding active nav turns to `NavService`. |
+| `data/LocationProvider.kt` | 1 Hz fixes & cached `bestKnownLocation()` from `LocationManager`. |
 | `data/SpeedCamera.kt` | The camera record, the Overpass query box and the source seam. |
 | `data/OsmSpeedCameraClient.kt` | Speed cameras from OpenStreetMap, through Overpass. |
 | `data/RouteProjection.kt` | Projects a point onto the route polyline. |
@@ -103,8 +113,8 @@ the decoded basemap and the watch's state.
 | `data/HazardTracker.kt` | Picks the camera ahead on the route and gates it by country. |
 | `data/HazardLog.kt` | The tracker's logging seam, so it can run without Android. |
 | `data/AndroidHazardLog.kt` | That seam, on logcat. |
-| `NavService.kt` | The foreground service that runs the session. |
-| `MainActivity.kt` | The single screen. |
+| `NavService.kt` | Persistent foreground bridge (`BRIDGE`, `MIRROR`, `SHARED_ROUTE`, `DEMO`). |
+| `MainActivity.kt` | Wayfinder Bridge dashboard + `ACTION_SEND` / `geo:` handler. |
 
 ## Speed-camera alerts and the country policy
 

@@ -7,6 +7,15 @@ firmware/tests/build/
 out/
 *.o
 .verify-out/
+/.tmp/
+/.pio/
+/.venv/
+/.idea/
+/.vscode/
+/.pytest_cache/
+/artifacts/
+*.log
+*.bak
 
 # The base firmware checkout the navigation firmware is built against.
 base-firmware/
@@ -15,10 +24,38 @@ base-firmware/
 # this machine. It is not part of the project.
 .toolchain/
 
-# Local configuration: the base firmware's watch_config.h holds the Wi-Fi
-# credentials and the API keys, and is gitignored there for the same reason.
+# Local configuration & secrets
 watch_config.h
 local.properties
+*.local
+*.local.json
+*.local.h
+.env
+.env.*
+!.env.example
+secrets.h
+secrets.json
+secrets.yaml
+secrets.yml
+credentials.json
+credentials.*.json
+*service-account*.json
+token.json
+.pypirc
+.npmrc
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.kdbx
+*.bin
+*.elf
+*.uf2
 
 # Gradle / Android build output and caches.
 android/.gradle/
@@ -30,4 +67,5 @@ android/app/build/
 
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
+node_modules/

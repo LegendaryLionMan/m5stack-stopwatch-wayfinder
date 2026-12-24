@@ -564,6 +564,20 @@ const StepInfo * Model::next_step() const
     return &steps_.back();
 }
 
+const StepInfo * Model::following_step() const
+{
+    const StepInfo * cur = next_step();
+    if (!cur || steps_.size() < 2) {
+        return nullptr;
+    }
+    for (size_t i = 0; i + 1 < steps_.size(); ++i) {
+        if (&steps_[i] == cur) {
+            return &steps_[i + 1];
+        }
+    }
+    return nullptr;
+}
+
 double Model::distance_to_next_step_m() const
 {
     const StepInfo * s = next_step();
@@ -572,6 +586,27 @@ double Model::distance_to_next_step_m() const
     }
     const double d = s->along_m - progress_m_;
     return d > 0.0 ? d : 0.0;
+}
+
+double Model::bearing_to_next_step_deg() const
+{
+    if (!fix_valid_) {
+        return -1.0;
+    }
+    const StepInfo * s = next_step();
+    if (!s) {
+        return -1.0;
+    }
+    const geo::PointE7 dst{s->lat_e7, s->lon_e7};
+    return geo::bearing_deg(position(), dst);
+}
+
+double Model::bearing_to_destination_deg() const
+{
+    if (!fix_valid_ || !route_ready_ || route_.empty()) {
+        return -1.0;
+    }
+    return geo::bearing_deg(position(), route_.back());
 }
 
 bool Model::off_route(double threshold_m) const

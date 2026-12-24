@@ -1,0 +1,50 @@
+{
+  "eyebrow": "M5STACK STOPWATCH C152 · ESP32-S3R8 · TPATH/1 BLE",
+  "title_white": "WAYFINDER",
+  "title_gold": "NAVIGATOR",
+  "subtitle": "Motorcycle Mini-Navigator for the 468×468 Round AMOLED",
+  "description": "Turn-by-turn navigation over BLE (TPATH/1) with light-mode maps, white corner chevrons, floating European speed-limit alerts, and Android companion.",
+  "pills": [
+    {
+      "label": "468×468 Round AMOLED",
+      "tone": "sky"
+    },
+    {
+      "label": "TPATH/1 BLE Link",
+      "tone": "teal"
+    },
+    {
+      "label": "Speed-Camera Alerts",
+      "tone": "mint"
+    },
+    {
+      "label": "v2.0.0 · MIT",
+      "tone": "gold"
+    }
+  ],
+  "version": "2.0.0",
+  "dial_image": "qa_screenshots/02_nav_hazard.png",
+  "dial": {
+    "heading": "WAYFINDER",
+    "time": "14:53",
+    "status": "NAVIGATING",
+    "primary_btn": "A  Zoom",
+    "secondary_btn": "B  Mode"
+  },
+  "github": {
+    "repo": "LegendaryLionMan/m5stack-stopwatch-wayfinder",
+    "description": "Turn-by-turn motorcycle mini-navigator for M5Stack StopWatch C152 (ESP32-S3R8 · 468×468 AMOLED) with TPATH/1 BLE protocol and Android companion.",
+    "topics": [
+      "m5stack",
+      "m5stack-stopwatch",
+      "esp32-s3",
+      "lvgl",
+      "ble",
+      "navigation",
+      "smartwatch",
+      "android",
+      "embedded"
+    ],
+    "homepage": "https://github.com/LegendaryLionMan/m5stack-stopwatch-wayfinder"
+  }
+}

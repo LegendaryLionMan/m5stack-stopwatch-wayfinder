@@ -50,14 +50,13 @@ class GoogleStaticMapsClient(private val apiKey: String) {
         val north = route.north + dLat
         val east = route.east + dLon
 
-        val path = "weight:5|color:0x2E9BFF|opacity:1.0|enc:" + route.polyline
+        val path = "weight:6|color:0x1D63ED|opacity:1.0|enc:" + route.polyline
         val visible = "$south,$west|$north,$east"
         val params = listOf(
             "size" to "${PANEL_SIZE}x${PANEL_SIZE}",
             "scale" to SCALE.toString(),
             "format" to "jpeg",
             "maptype" to "roadmap",
-            "colorscheme" to "dark",
             "path" to path,
             "visible" to visible,
             "zoom" to zoom.toString(),

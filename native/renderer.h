@@ -41,10 +41,20 @@ public:
     void fill_rect(int x, int y, int w, int h, uint16_t colour);
     /// Draw a single pixel (clipped to the buffer).
     void put(int x, int y, uint16_t c);
+    /// Alpha-blend a single pixel (alpha 0..255).
+    void blend_pixel(int x, int y, uint16_t colour, uint8_t alpha);
     /// Draw a one-pixel horizontal rule.
     void hline(int x0, int x1, int y, uint16_t colour);
     void fill_circle(int cx, int cy, int r, uint16_t colour);
+    void fill_circle_alpha(int cx, int cy, int r, uint16_t colour, uint8_t alpha);
     void stroke_circle(int cx, int cy, int r, uint16_t colour);
+    void stroke_circle_thick(int cx, int cy, int r, int thickness, uint16_t colour);
+    void fill_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
+                       uint16_t colour);
+    void fill_rounded_rect_alpha(int x, int y, int w, int h, int radius,
+                                 uint16_t colour, uint8_t alpha);
+    void stroke_rounded_rect(int x, int y, int w, int h, int radius,
+                             uint16_t colour);
     void draw_line(int x0, int y0, int x1, int y1, uint16_t colour);
     void draw_thick_line(int x0, int y0, int x1, int y1, int width, uint16_t colour);
     void draw_text(int x, int y, const std::string & text, uint16_t colour,

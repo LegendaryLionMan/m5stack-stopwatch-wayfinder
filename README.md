@@ -1,8 +1,46 @@
-# Wayfinder — trip-path navigation for the M5Stack StopWatch
+<p align="center">
+  <img src="04.%20Documentation/header-banner.png" alt="Wayfinder Navigator banner" width="100%">
+</p>
 
-**Wayfinder** turns an [M5Stack StopWatch](https://docs.m5stack.com/en/core/StopWatch)
-(ESP32-S3R8, round AMOLED) into a live turn-by-turn navigator: the route, the
-basemap and your moving position, on a 468×468 round screen.
+<h1 align="center">Wayfinder — Trip-Path Navigation for M5Stack StopWatch</h1>
+
+<p align="center">
+  Turns an <strong>M5Stack StopWatch C152 (ESP32-S3R8 · 468×468 round AMOLED)</strong> into a live motorcycle mini-navigator: light-mode map, royal-blue route with white corner chevrons, white heading puck, floating European speed-limit alerts, and Android companion over <strong>TPATH/1 BLE</strong>.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/release-v2.0.0-f0c53c?style=for-the-badge" alt="Release v2.0.0">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=for-the-badge" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/hardware-M5Stack%20StopWatch%20(ESP32--S3)-0f1b2e?style=for-the-badge" alt="M5Stack StopWatch ESP32-S3">
+  <img src="https://img.shields.io/badge/UI-LVGL%209.6%20%2B%20M5GFX-137f8e?style=for-the-badge" alt="LVGL 9.6 and M5GFX">
+  <img src="https://img.shields.io/badge/BLE-TPATH%2F1-1d63ed?style=for-the-badge" alt="TPATH/1 BLE">
+</p>
+
+<p align="center">
+  <a href="#visual-preview">Visual Preview</a> ·
+  <a href="#try-it-in-two-minutes">Try It</a> ·
+  <a href="#what-is-in-here">Project Map</a> ·
+  <a href="#the-three-tiers">Three Tiers</a> ·
+  <a href="#verification">Verification</a> ·
+  <a href="quick-reference.html">Quick Reference</a>
+</p>
+
+---
+
+## Visual Preview
+
+| Navigating (`468×468`) | Speed Camera Alert (`468×468`) | Off Route (`468×468`) |
+| :---: | :---: | :---: |
+| <img src="qa_screenshots/01_nav_nominal.png" width="210" alt="Nominal navigating screen showing light-mode map, royal-blue route with white corner chevrons, white puck, clock pill, and dark bottom turn card"> | <img src="qa_screenshots/02_nav_hazard.png" width="210" alt="Navigating screen with active red-ringed 50 speed-limit badge and amber 250 m distance pill"> | <img src="qa_screenshots/03_nav_offroute.png" width="210" alt="Navigating screen showing orange OFF ROUTE alert in the bottom turn card footer"> |
+| **NAVIGATING**: Light-mode map, royal-blue route + white corner chevrons, puck &amp; turn card. | **SPEED CAMERA**: Floating red-ringed `50` sign + amber distance pill. | **OFF ROUTE**: Orange warning footer when deviating off route. |
+
+<p align="center">
+  <img src="qa_screenshots/04_quick_reference.png" width="520" alt="Wayfinder Owner Quick Reference Card showing dark hero, light/dark toggle, annotated SVG dial, controls, and 3-state gallery">
+  <br>
+  <strong>Owner Quick Reference</strong> (<a href="quick-reference.html"><code>quick-reference.html</code></a>) — offline single-page print layout with light/dark theme toggle &amp; annotated dial.
+</p>
+
+---
 
 The watch cannot route, cannot geolocate and must never hold a Google API
 key. The phone does all three and pushes the result over BLE with a small

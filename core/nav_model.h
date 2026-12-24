@@ -125,6 +125,7 @@ public:
     }
     uint16_t speed_cms() const { return fix_data_.speed_cms; }
     uint16_t bearing_deg_x10() const { return fix_data_.bearing_deg_x10; }
+    uint32_t fix_unix_time() const { return fix_data_.unix_time; }
     uint32_t fix_age_ms(uint32_t now_ms) const;
 
     /// Distance along the route at the snapped position.
@@ -140,8 +141,14 @@ public:
 
     /// The maneuver the driver should act on next, or nullptr.
     const StepInfo * next_step() const;
+    /// The maneuver immediately after next_step() (for "Then" lookahead), or nullptr.
+    const StepInfo * following_step() const;
     /// Distance to that maneuver along the route, or -1.
     double distance_to_next_step_m() const;
+    /// True bearing (degrees clockwise from north) from current fix to next_step(), or -1.
+    double bearing_to_next_step_deg() const;
+    /// True bearing (degrees clockwise from north) from current fix to destination, or -1.
+    double bearing_to_destination_deg() const;
 
     /// True when the fix is further than `threshold_m` from the route.
     bool off_route(double threshold_m) const;

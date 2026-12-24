@@ -758,6 +758,53 @@ void test_nav_model_damaged_route()
     }
 }
 
+void test_nav_model_lookahead_and_bearings()
+{
+    nav::Model model;
+    model.on_frame(tpath::make_hello(1, 0x0F, 0x1F, "Phone"));
+    model.take_hello_event();
+
+    check(model.following_step() == nullptr, "no following step without route");
+    check(model.bearing_to_next_step_deg() < 0.0, "no next bearing without fix");
+    check(model.bearing_to_destination_deg() < 0.0, "no dest bearing without fix");
+
+    const std::string poly = kTestPolyline;
+    tpath::Frame meta = tpath::make_route_meta(
+        2, static_cast<uint16_t>(poly.size()), 3, 2000, 180, 2,
+        384900000, -1202000000, 432600000, -1202000000, 15,
+        TPATH_ROUTE_FLAG_GEOMETRY_ONLY | TPATH_ROUTE_FLAG_NO_BASEMAP);
+    model.on_frame(meta);
+    model.on_frame(tpath::make_polyline_chunk(0, 1, poly.data(), poly.size()));
+    model.take_route_ready_event();
+
+    std::vector<geo::PointE7> pts;
+    geo::decode_polyline(poly, pts);
+    check(pts.size() >= 2, "decoded test polyline has >= 2 points");
+
+    model.on_frame(tpath::make_step(0, TPATH_MAN_TURN_LEFT, pts[1].lat_e7, pts[1].lon_e7, "First turn"));
+    model.on_frame(tpath::make_step(1, TPATH_MAN_TURN_RIGHT, pts.back().lat_e7, pts.back().lon_e7, "Second turn"));
+
+    tpath::Fix fix;
+    fix.lat_e7 = pts.front().lat_e7;
+    fix.lon_e7 = pts.front().lon_e7;
+    fix.speed_cms = 1000;
+    fix.bearing_deg_x10 = 0;
+    fix.accuracy_cm = 500;
+    fix.unix_time = 1700000000;
+    fix.satellites = 8;
+    fix.flags = TPATH_FIX_VALID | TPATH_FIX_HAS_BEARING;
+    model.on_frame(tpath::make_fix(fix));
+
+    const nav::StepInfo * next = model.next_step();
+    const nav::StepInfo * then = model.following_step();
+    check(next != nullptr && next->index == 0, "next_step is step 0");
+    check(then != nullptr && then->index == 1, "following_step is step 1");
+    check(model.bearing_to_next_step_deg() >= 0.0 && model.bearing_to_next_step_deg() < 360.0,
+          "bearing_to_next_step_deg is valid");
+    check(model.bearing_to_destination_deg() >= 0.0 && model.bearing_to_destination_deg() < 360.0,
+          "bearing_to_destination_deg is valid");
+}
+
 }  // namespace
 
 int main()
@@ -772,6 +819,7 @@ int main()
     test_nav_model();
     test_nav_model_no_basemap();
     test_nav_model_damaged_route();
+    test_nav_model_lookahead_and_bearings();
 
     std::printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

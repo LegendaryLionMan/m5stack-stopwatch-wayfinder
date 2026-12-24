@@ -291,37 +291,20 @@ def main() -> int:
     time.sleep(3.0)
 
     root = dump_ui(adb)
-    fields = find_fields(root)
-    print(f"[phone] found {len(fields)} text fields")
-    if len(fields) < 3:
-        print("FAIL  the app's form did not show up in the UI dump")
-        return 2
-
-    for index, value in ((1, args.origin), (2, args.destination)):
-        # The keyboard shifts the layout, so the fields are found again
-        # before every tap: the coordinates from the first dump are stale by
-        # the time the keyboard is up.
+    adv_button = find_button(root, "Show Advanced / Test")
+    if adv_button is not None:
+        print(f"[phone] expanding Advanced / Test at {adv_button}")
+        adb.shell(f"input tap {adv_button[0]} {adv_button[1]}")
+        time.sleep(0.8)
         root = dump_ui(adb)
-        fields = find_fields(root)
-        if len(fields) < 3:
-            print(f"FAIL  the app's form is not on screen (found {len(fields)} fields)")
-            return 2
-        x, y = fields[index]
-        adb.shell(f"input tap {x} {y}")
-        time.sleep(0.8)
-        adb.shell(f"input text {value}")
-        time.sleep(0.8)
-        # Put the keyboard away again, so it cannot swallow the next tap.
-        adb.shell("input keyevent 4")
-        time.sleep(0.8)
 
-    root = dump_ui(adb)
-    start_button = find_button(root, "Start navigation")
-    if start_button is None:
-        print("FAIL  the 'Start navigation' button was not found")
+    demo_button = find_button(root, "Run Offline Demo")
+    if demo_button is not None:
+        print(f"[phone] pressing Run Offline Demo at {demo_button}")
+        adb.shell(f"input tap {demo_button[0]} {demo_button[1]}")
+    else:
+        print("FAIL  the 'Run Offline Demo' button was not found")
         return 2
-    print(f"[phone] pressing Start navigation at {start_button}")
-    adb.shell(f"input tap {start_button[0]} {start_button[1]}")
 
     deadline = time.monotonic() + args.duration
     while time.monotonic() < deadline:

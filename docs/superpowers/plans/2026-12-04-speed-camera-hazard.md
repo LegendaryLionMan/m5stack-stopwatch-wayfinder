@@ -22,7 +22,7 @@
   $env:PATH = "C:\msys64\ucrt64\bin;C:\Program Files\Git\usr\bin;C:\Program Files\Git\bin;$env:PATH"
   & 'C:\Program Files\Git\bin\bash.exe' -lc "cd /c/dev/m5stack-stopwatch-wayfinder && ./verify.sh 2>&1 | tail -45"
   ```
-- Do not touch `C:\dev\m5stack-stopwatch-casio` or `C:\dev\m5-stopwatch-wayfinder`.
+- Do not touch `<upstream-casio>` or `<old-repo>`.
 
 ---
 
@@ -251,8 +251,8 @@ Expected: the generator writes the three files and `--check` reports no problems
 - [ ] **Step 7: Commit**
 
 ```powershell
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' add -- include core tests tools testvectors
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' commit --quiet -m "protocol: add the HAZARD frame (0x17) with vectors and core tests"
+git -C '<repo>' add -- include core tests tools testvectors
+git -C '<repo>' commit --quiet -m "protocol: add the HAZARD frame (0x17) with vectors and core tests"
 ```
 
 ---
@@ -329,8 +329,8 @@ Expected: the Kotlin codec check passes and reports one more check than before; 
 - [ ] **Step 5: Commit**
 
 ```powershell
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' add -- android
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' commit --quiet -m "android: encode the HAZARD frame and check it against the shared vectors"
+git -C '<repo>' add -- android
+git -C '<repo>' commit --quiet -m "android: encode the HAZARD frame and check it against the shared vectors"
 ```
 
 ---
@@ -487,7 +487,7 @@ In `firmware/src/ui/nav_face.h`, replace `bool off_route_shown_ = false;` with:
 Then remove every remaining reference to `off_route_shown_`:
 
 ```powershell
-Select-String -Path 'C:\dev\m5stack-stopwatch-wayfinder\firmware\src\ui\nav_face.cpp' -Pattern 'off_route_shown_'
+Select-String -Path '<repo>\firmware\src\ui\nav_face.cpp' -Pattern 'off_route_shown_'
 ```
 
 Expected: no matches. If one remains (for example in `destroy()`), delete that line.
@@ -515,8 +515,8 @@ The bottom pill is chord-limited and its two labels already carry the distance a
 - [ ] **Step 8: Commit**
 
 ```powershell
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' add -- core firmware tests docs
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' commit --quiet -m "watch: hold one hazard and show it in the bottom HUD pill"
+git -C '<repo>' add -- core firmware tests docs
+git -C '<repo>' commit --quiet -m "watch: hold one hazard and show it in the bottom HUD pill"
 ```
 
 ---
@@ -595,7 +595,7 @@ Keep the existing drawing inside the `else` branch exactly as it is.
 
 ```powershell
 & 'C:\Program Files\Git\bin\bash.exe' -lc "cd /c/dev/m5stack-stopwatch-wayfinder && make -C native 2>&1 | tail -6"
-& 'C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe' 'C:\dev\m5stack-stopwatch-wayfinder\tools\nav_demo.py' --out-dir 'C:\dev\m5stack-stopwatch-wayfinder\out\hazard'
+& '<repo>\.toolchain\ble-venv\Scripts\python.exe' '<repo>\tools\nav_demo.py' --out-dir '<repo>\out\hazard'
 ```
 
 Expected: the nominal and off-route sessions still pass their assertions and frames land in `out/hazard/`.
@@ -605,7 +605,7 @@ Expected: the nominal and off-route sessions still pass their assertions and fra
 Start the simulator against a fake phone with the injection on. The simulator needs the phone's port; run the same pairing `nav_demo.py` uses, but add the flag to the simulator command. Concretely, add `--hazard` to `tools/nav_demo.py` (an `argparse` flag that appends `["--hazard-after-ms", "6000"]` to the simulator command it builds) and run:
 
 ```powershell
-& 'C:\dev\m5stack-stopwatch-wayfinder\.toolchain\ble-venv\Scripts\python.exe' 'C:\dev\m5stack-stopwatch-wayfinder\tools\nav_demo.py' --hazard --out-dir 'C:\dev\m5stack-stopwatch-wayfinder\out\hazard'
+& '<repo>\.toolchain\ble-venv\Scripts\python.exe' '<repo>\tools\nav_demo.py' --hazard --out-dir '<repo>\out\hazard'
 ```
 
 Then open one frame after 6 s, for example `out\hazard\nominal\frame_0020.png`, and confirm the bottom pill reads `CAMERA 250 m` / `LIMIT 50 km/h` in amber and that nothing sits outside the round mask.
@@ -613,8 +613,8 @@ Then open one frame after 6 s, for example `out\hazard\nominal\frame_0020.png`, 
 - [ ] **Step 6: Commit**
 
 ```powershell
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' add -- native tools
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' commit --quiet -m "simulator: mirror the hazard pill and add a --hazard demo"
+git -C '<repo>' add -- native tools
+git -C '<repo>' commit --quiet -m "simulator: mirror the hazard pill and add a --hazard demo"
 ```
 
 ---
@@ -1031,7 +1031,7 @@ Also clear the selection when a new route is sent: in `sendRoute`, before `route
 - [ ] **Step 5: Build the APK**
 
 ```powershell
-$root='C:\dev\m5stack-stopwatch-wayfinder'
+$root='<repo>'
 $env:JAVA_HOME="$root\.toolchain\jdk\jdk-17.0.21.1+2"
 $env:ANDROID_SDK_ROOT="$root\.toolchain\android-sdk"; $env:ANDROID_HOME=$env:ANDROID_SDK_ROOT
 & "$root\.toolchain\gradle-8.7\bin\gradle.bat" -p "$root\android" --no-daemon --console=plain assembleDebug
@@ -1042,8 +1042,8 @@ Expected: `BUILD SUCCESSFUL`, and a fresh `android/app/build/outputs/apk/debug/a
 - [ ] **Step 6: Commit**
 
 ```powershell
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' add -- android
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' commit --quiet -m "android: fetch OSM speed cameras and send the hazard ahead on the route"
+git -C '<repo>' add -- android
+git -C '<repo>' commit --quiet -m "android: fetch OSM speed cameras and send the hazard ahead on the route"
 ```
 
 ---
@@ -1111,8 +1111,8 @@ Expected: **12 passed, 0 failed, 1 skipped**.
 - [ ] **Step 4: Commit**
 
 ```powershell
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' add -- BLE_PROTOCOL.md DESIGN.md NEXT-CHAT.md README.md
-git -C 'C:\dev\m5stack-stopwatch-wayfinder' commit --quiet -m "docs: document the HAZARD frame and what is still unverified"
+git -C '<repo>' add -- BLE_PROTOCOL.md DESIGN.md NEXT-CHAT.md README.md
+git -C '<repo>' commit --quiet -m "docs: document the HAZARD frame and what is still unverified"
 ```
 
 ---
