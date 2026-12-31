@@ -84,13 +84,22 @@ class NavNotificationListener : NotificationListenerService() {
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val extras = notification.extras ?: return
 
+        val linesText = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.joinToString(" ") { it?.toString().orEmpty() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val baseBig = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val combinedBig = listOfNotNull(baseBig?.takeIf { it.isNotBlank() }, linesText)
+            .joinToString(" ")
+            .takeIf { it.isNotEmpty() }
+
         val raw = RawNavNotification(
             packageName = pkg,
             isOngoing = isOngoing,
             title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
             text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
             subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
-            bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+            bigText = combinedBig,
         )
 
         val primaryText = listOf(raw.title, raw.text, raw.bigText)
@@ -117,6 +126,9 @@ class NavNotificationListener : NotificationListenerService() {
             }
             if (parsed.etaSeconds != null) {
                 putExtra(NavService.EXTRA_MIRROR_ETA_S, parsed.etaSeconds)
+            }
+            if (parsed.thenManeuver != null) {
+                putExtra(NavService.EXTRA_MIRROR_THEN_MANEUVER, parsed.thenManeuver)
             }
         }
         try {

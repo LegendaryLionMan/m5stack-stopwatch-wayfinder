@@ -38,9 +38,11 @@ import com.wayfinder.companion.model.LatLon
 import com.wayfinder.companion.model.Route
 import com.wayfinder.tpath.Tpath
 import com.wayfinder.tpath.TpathCodec
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Background navigation bridge linking Google Maps / Waze notifications and
@@ -92,6 +94,7 @@ class NavService : Service() {
         const val EXTRA_MIRROR_STREET = "mirror_street"
         const val EXTRA_MIRROR_REM_M = "mirror_rem_m"
         const val EXTRA_MIRROR_ETA_S = "mirror_eta_s"
+        const val EXTRA_MIRROR_THEN_MANEUVER = "mirror_then_maneuver"
 
         const val EXTRA_SHARED_TEXT = "shared_text"
         const val EXTRA_SHARED_SUBJECT = "shared_subject"
@@ -162,7 +165,9 @@ class NavService : Service() {
         }
     }
 
-    private var worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private var routeWorker: ExecutorService = Executors.newSingleThreadExecutor()
+    private var basemapWorker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val basemapGen = AtomicInteger(0)
     private val handler = Handler(Looper.getMainLooper())
     private val osmBasemap = OsmBasemapClient()
 
@@ -172,6 +177,7 @@ class NavService : Service() {
     private var routeId = 1
     private var mapId = 1
     private var lastFixAt = 0L
+    private var lastHeadingFixAt = 0L
     private var lastBasemapAtMs = 0L
     private var activeBasemapBounds: DoubleArray? = null // south, west, north, east
     private var lastBearingDeg = 0f
@@ -182,6 +188,7 @@ class NavService : Service() {
     private var isLongOsmRoute = false
     private var basemapRefreshing = false
     private var requestedZoom = 16
+    private var sharedStartedAtMs = 0L
 
     // Pending actions to run after handshake completes.
     private var pendingDemo: Triple<String, LatLon, LatLon>? = null
@@ -248,9 +255,20 @@ class NavService : Service() {
 
             ACTION_MIRROR_UPDATE -> {
                 val turn = readMirrorTurn(intent) ?: return START_NOT_STICKY
-                // Never overwrite an active 1-tap full blue route with notification turns.
-                if (mode == Mode.SHARED_ROUTE || mode == Mode.DEMO) {
+                // Allow a new Google Maps/Waze trip to supersede DEMO or an older
+                // shared route (ignore only within 8s of launching a fresh Share).
+                if (mode == Mode.SHARED_ROUTE &&
+                    System.currentTimeMillis() - sharedStartedAtMs < 8_000L
+                ) {
                     return START_NOT_STICKY
+                }
+                if (mode == Mode.SHARED_ROUTE || mode == Mode.DEMO) {
+                    stopDemoTicker()
+                    offline = null
+                    basemapGen.incrementAndGet()
+                    ble?.dropPendingBasemap()
+                    activeBasemapBounds = null
+                    sendRouteClear()
                 }
                 if (!enterForeground("${turn.distanceM} m · ${turn.street}")) return START_NOT_STICKY
                 ensureConnected()
@@ -266,7 +284,9 @@ class NavService : Service() {
                 )
                 if (!enterForeground("Planning shared route")) return START_NOT_STICKY
                 ensureConnected()
-                if (mode == Mode.MIRROR || mode == Mode.DEMO) {
+                basemapGen.incrementAndGet()
+                ble?.dropPendingBasemap()
+                if (mode == Mode.MIRROR || mode == Mode.DEMO || mode == Mode.SHARED_ROUTE) {
                     sendRouteClear()
                 }
                 stopDemoTicker()
@@ -274,6 +294,8 @@ class NavService : Service() {
                 lastMirrorTurn = null
                 pendingMirrorTurn = null
                 pendingDemo = null
+                activeBasemapBounds = null
+                sharedStartedAtMs = System.currentTimeMillis()
                 pendingShare = req
                 setMode(Mode.SHARED_ROUTE, "Resolving shared destination...")
                 if (helloAccepted && ble?.state == TpathBleClient.LinkState.CONNECTED) {
@@ -281,7 +303,7 @@ class NavService : Service() {
                     pendingShare = null
                     if (toRun != null) {
                         sendSessionSetup(offrouteM = 60)
-                        worker.execute { runSharedRoute(toRun) }
+                        routeWorker.execute { runSharedRoute(toRun) }
                     }
                 }
             }
@@ -298,6 +320,8 @@ class NavService : Service() {
                 )
                 if (!enterForeground("Running offline demo")) return START_NOT_STICKY
                 ensureConnected()
+                basemapGen.incrementAndGet()
+                ble?.dropPendingBasemap()
                 pendingShare = null
                 pendingMirrorTurn = null
                 lastMirrorTurn = null
@@ -309,7 +333,7 @@ class NavService : Service() {
                     pendingDemo = null
                     if (toRun != null) {
                         sendSessionSetup(offrouteM = 60)
-                        worker.execute { planAndSendDemo(toRun.first, toRun.second, toRun.third) }
+                        routeWorker.execute { planAndSendDemo(toRun.first, toRun.second, toRun.third) }
                     }
                 }
             }
@@ -356,11 +380,18 @@ class NavService : Service() {
     }
 
     private fun ensureConnected() {
-        if (worker.isShutdown) {
-            worker = Executors.newSingleThreadExecutor()
+        if (routeWorker.isShutdown) {
+            routeWorker = Executors.newSingleThreadExecutor()
+        }
+        if (basemapWorker.isShutdown) {
+            basemapWorker = Executors.newSingleThreadExecutor()
         }
         if (locations == null) {
-            val provider = LocationProvider(this) { fix -> onFix(fix) }
+            val provider = LocationProvider(
+                this,
+                onFix = { fix -> onFix(fix) },
+                onHeadingChanged = { azDeg -> onHeadingChanged(azDeg) },
+            )
             locations = provider
             provider.start()
         }
@@ -462,10 +493,10 @@ class NavService : Service() {
                         report(if (code == 0x04) "Watch requested recenter" else "Watch requested reroute")
                     }
                     val pos = locations?.bestKnownLocation()
-                    if (mode == Mode.MIRROR && pos != null) {
-                        refreshOsmBasemapAsync(pos, zoom = requestedZoom, allowFallback = true)
-                    } else if (mode == Mode.SHARED_ROUTE && isLongOsmRoute && pos != null) {
-                        refreshOsmBasemapAsync(pos, zoom = requestedZoom, allowFallback = false)
+                    if (pos != null && (mode == Mode.MIRROR || mode == Mode.SHARED_ROUTE)) {
+                        basemapGen.incrementAndGet()
+                        ble?.dropPendingBasemap()
+                        refreshOsmBasemapAsync(pos, zoom = requestedZoom, allowFallback = (mode == Mode.MIRROR))
                     }
                 }
             }
@@ -500,7 +531,8 @@ class NavService : Service() {
         mode = Mode.IDLE
         watchStateText = "offline"
         activeSummary = "Not connected"
-        worker.shutdownNow()
+        routeWorker.shutdownNow()
+        basemapWorker.shutdownNow()
         osmBasemap.shutdown()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -523,21 +555,21 @@ class NavService : Service() {
         if (share != null) {
             pendingShare = null
             sendSessionSetup(offrouteM = 60)
-            worker.execute { runSharedRoute(share) }
+            routeWorker.execute { runSharedRoute(share) }
             return
         }
         val demo = pendingDemo
         if (demo != null) {
             pendingDemo = null
             sendSessionSetup(offrouteM = 60)
-            worker.execute { planAndSendDemo(demo.first, demo.second, demo.third) }
+            routeWorker.execute { planAndSendDemo(demo.first, demo.second, demo.third) }
             return
         }
         val turn = pendingMirrorTurn
         if (turn != null) {
             pendingMirrorTurn = null
             sendSessionSetup(offrouteM = 5000)
-            worker.execute { pushMirrorTurn(turn, force = true) }
+            routeWorker.execute { pushMirrorTurn(turn, force = true) }
             return
         }
         sendSessionSetup(offrouteM = 60)
@@ -578,11 +610,14 @@ class NavService : Service() {
         val caps = Tpath.PHONE_CAP_STATIC_MAPS or
             Tpath.PHONE_CAP_ROUTES_API or
             Tpath.PHONE_CAP_OSRM_FALLBACK
+        val tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+        val sign = if (tzMin >= 0) "+" else ""
+        val model = (Build.MODEL ?: "phone").take(14)
         val frame = TpathCodec.hello(
-            appVersion = 0x0200,
+            appVersion = 0x0201,
             phoneCaps = caps,
             watchCaps = 0,
-            name = Build.MODEL ?: "phone",
+            name = "$model|TZ$sign$tzMin",
         )
         ble?.send(frame)
     }
@@ -607,7 +642,12 @@ class NavService : Service() {
         val street = intent.getStringExtra(EXTRA_MIRROR_STREET).orEmpty().ifEmpty { "Continue" }
         val rem = if (intent.hasExtra(EXTRA_MIRROR_REM_M)) intent.getIntExtra(EXTRA_MIRROR_REM_M, 0) else null
         val eta = if (intent.hasExtra(EXTRA_MIRROR_ETA_S)) intent.getIntExtra(EXTRA_MIRROR_ETA_S, 0) else null
-        return MirroredTurn(pkg, maneuver, distanceM, street, rem, eta)
+        val thenMan = if (intent.hasExtra(EXTRA_MIRROR_THEN_MANEUVER)) {
+            intent.getIntExtra(EXTRA_MIRROR_THEN_MANEUVER, Tpath.MAN_UNKNOWN).takeIf { it != Tpath.MAN_UNKNOWN }
+        } else {
+            null
+        }
+        return MirroredTurn(pkg, maneuver, distanceM, street, rem, eta, thenMan)
     }
 
     private fun handleMirrorUpdate(turn: MirroredTurn) {
@@ -622,7 +662,7 @@ class NavService : Service() {
         if (enteringMirror) {
             sendSessionSetup(offrouteM = 5000)
         }
-        worker.execute { pushMirrorTurn(turn, force = enteringMirror) }
+        routeWorker.execute { pushMirrorTurn(turn, force = enteringMirror) }
     }
 
     private fun pushMirrorTurn(turn: MirroredTurn, force: Boolean) {
@@ -638,12 +678,14 @@ class NavService : Service() {
         lastMirrorAtMs = now
         sendRoute(built)
 
-        val needBasemap = activeBasemapBounds == null ||
-            (anchor.latitude != 0.0 || anchor.longitude != 0.0) &&
-            isMapNearEdge(anchor) &&
-            (now - lastBasemapAtMs >= BASEMAP_REFRESH_FLOOR_MS)
-        if (needBasemap && (anchor.latitude != 0.0 || anchor.longitude != 0.0)) {
-            fetchAndSendOsmBasemap(anchor, zoom = requestedZoom, allowFallback = true)
+        val validAnchor = anchor.latitude != 0.0 || anchor.longitude != 0.0
+        val needBasemap = validAnchor && (
+            force ||
+                activeBasemapBounds == null ||
+                (isMapNearEdge(anchor) && (now - lastBasemapAtMs >= BASEMAP_REFRESH_FLOOR_MS))
+            )
+        if (needBasemap) {
+            refreshOsmBasemapAsync(anchor, zoom = requestedZoom, allowFallback = true)
         }
         report("Mirror: ${turn.distanceM} m · ${turn.street}")
     }
@@ -779,21 +821,24 @@ class NavService : Service() {
     }
 
     private fun refreshOsmBasemapAsync(center: LatLon, zoom: Int, allowFallback: Boolean) {
-        if (basemapRefreshing || worker.isShutdown) return
+        if (basemapWorker.isShutdown) return
+        val myGen = basemapGen.get()
         basemapRefreshing = true
-        worker.execute {
+        basemapWorker.execute {
             try {
-                fetchAndSendOsmBasemap(center, zoom, allowFallback)
+                if (basemapGen.get() != myGen) return@execute
+                fetchAndSendOsmBasemap(center, zoom, allowFallback, myGen)
             } finally {
                 basemapRefreshing = false
             }
         }
     }
 
-    private fun fetchAndSendOsmBasemap(center: LatLon, zoom: Int, allowFallback: Boolean) {
+    private fun fetchAndSendOsmBasemap(center: LatLon, zoom: Int, allowFallback: Boolean, expectedGen: Int) {
         val basemap: Basemap = osmBasemap.fetchAround(center, mapId++, zoom)
             ?: (if (allowFallback) osmBasemap.renderFallbackAround(center, mapId++) else null)
             ?: return
+        if (basemapGen.get() != expectedGen) return
         activeBasemapBounds = doubleArrayOf(basemap.south, basemap.west, basemap.north, basemap.east)
         lastBasemapAtMs = System.currentTimeMillis()
         sendBasemap(basemap)
@@ -876,6 +921,31 @@ class NavService : Service() {
 
     // --------------------------------------------------------------- fixes
 
+    private fun onHeadingChanged(azimuthDeg: Float) {
+        lastBearingDeg = azimuthDeg
+        if (mode == Mode.DEMO && offline != null) return
+        val client = ble ?: return
+        if (client.state != TpathBleClient.LinkState.CONNECTED || !helloAccepted) return
+        val now = System.currentTimeMillis()
+        if (now - lastHeadingFixAt < 250L || client.outboxSize > 4) return
+        lastHeadingFixAt = now
+        val pos = locations?.bestKnownLocation() ?: LatLon(0.0, 0.0)
+        val liveSpeed = locations?.lastFix?.speedCms ?: 0
+        val flags = Tpath.FIX_VALID or Tpath.FIX_HAS_BEARING
+        client.sendUrgent(
+            TpathCodec.fix(
+                latE7 = (pos.latitude * 1e7).toInt(),
+                lonE7 = (pos.longitude * 1e7).toInt(),
+                speedCms = liveSpeed,
+                bearingDegX10 = ((azimuthDeg.toInt() * 10) % 3600 + 3600) % 3600,
+                accuracyCm = 1000,
+                unixTime = (now / 1000L and 0xFFFFFFFFL).toInt(),
+                satellites = 0,
+                flags = flags,
+            ),
+        )
+    }
+
     private fun onFix(fix: Fix) {
         lastBearingDeg = fix.bearingDeg
         if (mode == Mode.DEMO && offline != null) {
@@ -946,12 +1016,12 @@ class NavService : Service() {
             if (hazard != null) {
                 client.send(hazard)
             }
-            if (!worker.isShutdown) {
+            if (!routeWorker.isShutdown) {
                 if (hazards.needsCountry(now, latitude, longitude)) {
-                    worker.execute { resolveCountry(latitude, longitude) }
+                    routeWorker.execute { resolveCountry(latitude, longitude) }
                 }
                 if (hazards.needsRefresh(now, latitude, longitude)) {
-                    worker.execute { hazards.refresh(latitude, longitude) }
+                    routeWorker.execute { hazards.refresh(latitude, longitude) }
                 }
             }
         }

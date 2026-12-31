@@ -535,13 +535,13 @@ double Model::eta_s() const
     if (rem <= 0.0) {
         return 0.0;
     }
+    if (route_length_m_ > 1.0 && route_meta_.total_duration_s > 0) {
+        const double frac = std::max(0.0, std::min(1.0, progress_m_ / route_length_m_));
+        return route_meta_.total_duration_s * (1.0 - frac);
+    }
     if (fix_data_.speed_cms > 50) {  // faster than 0.5 m/s
         const double speed = static_cast<double>(fix_data_.speed_cms) / 100.0;
         return rem / speed;
-    }
-    if (route_length_m_ > 1.0 && route_meta_.total_duration_s > 0) {
-        const double frac = progress_m_ / route_length_m_;
-        return route_meta_.total_duration_s * (1.0 - frac);
     }
     return 0.0;
 }

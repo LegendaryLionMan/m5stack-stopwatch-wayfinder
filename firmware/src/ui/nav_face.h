@@ -1,14 +1,14 @@
-// nav_face.h — 4-mode LVGL navigation screen for the 468x468 round AMOLED.
+// nav_face.h — 4-mode production LVGL navigation screen for 468x468 AMOLED.
 //
-// Modes (swipe Left/Right or short-press Btn B):
-//   0. Map View     — zoomable map + bold royal-blue route + puck + turn card
-//   1. Green Glance — pure #000000 AMOLED, Google-style teal card + "Then" + ETA
-//   2. Compass View — rotating N/E/S/W ring + giant relative-bearing arrow
-//   3. Telemetry    — BMI270 lean angle + km/h + trip stopwatch + quick toggles
+// Modes (swipe Left/Right or short-press Btn B) — zero duplicated data:
+//   0. Map View     — instant-zoom map + bold royal-blue route + puck + turn card
+//   1. Green Glance — pure #000000 AMOLED, teal card + "Then" + ETA + giant speed
+//   2. Compass HSI  — 404x404 rotating compass rose + target arrow + distance/hdg
+//   3. Ride Cockpit — radial BMI270 lean-angle arc + trip timer + 3 quick toggles
 //
-// Transparent vector icons use LV_COLOR_FORMAT_A8 with image recoloring
-// because LV_DRAW_SW_SUPPORT_ARGB8888 is disabled in the base firmware's
-// lv_conf.h while LV_DRAW_SW_SUPPORT_A8 is enabled.
+// Transparent vector icons & big speed numerals use LV_COLOR_FORMAT_A8 with
+// image recoloring because LV_DRAW_SW_SUPPORT_ARGB8888 is disabled in the base
+// firmware's lv_conf.h while LV_DRAW_SW_SUPPORT_A8 is enabled.
 //
 // SPDX-License-Identifier: MIT
 #pragma once
@@ -97,6 +97,7 @@ public:
     void set_mode(NavScreenMode mode);
     void cycle_mode(int delta);
 
+    /// Zoom step in range [-2, +2] -> scale {0.68, 0.84, 1.0, 1.45, 2.10}.
     int zoom_step() const { return zoom_step_; }
     void set_zoom_step(int step, uint32_t now_ms);
 
@@ -105,6 +106,22 @@ public:
 
     bool metric_units() const { return metric_; }
     void set_metric(bool metric);
+
+    /// Explicit local UTC offset fallback in minutes (e.g. +60 for CET).
+    void set_tz_offset_min(int offset_min);
+
+    /// Live fused heading (degrees clockwise from North) for Compass & puck.
+    void set_heading_deg(double heading_deg);
+
+    /// Current monotonic tick (ms) for render throttling on real hardware.
+    void set_now_ms(uint32_t now_ms) { now_ms_ = now_ms; }
+
+    /// Lightweight render-time instrumentation (microseconds).
+    void reset_perf_stats();
+    uint32_t last_compass_us() const { return last_compass_us_; }
+    uint32_t max_compass_us() const { return max_compass_us_; }
+    uint32_t compass_frames() const { return compass_frames_; }
+    uint32_t last_lean_us() const { return last_lean_us_; }
 
     void set_standby_shift(int dx, int dy);
     TelemetryAction hit_test_telemetry(int16_t x, int16_t y) const;
@@ -123,8 +140,12 @@ private:
     void apply_mode_visibility();
     void apply_theme_styles();
     void update_page_dots();
-    void rebuild_map();
-    void layout_map();
+    void render_map_viewport();
+    void bake_compass_bg();
+    void bake_lean_bg();
+    void render_compass_rose(double heading_deg, double target_bearing_deg, bool has_target);
+    void render_lean_arc(float lean_deg, float peak_left, float peak_right);
+    void set_glance_speed_digits(const char * text);
     void set_puck_arrow(double bearing_deg);
     void set_maneuver_icon(uint8_t maneuver);
     void set_glance_icon(uint8_t maneuver);
@@ -171,27 +192,24 @@ private:
     lv_obj_t * glance_then_label_ = nullptr;
     lv_obj_t * glance_then_icon_ = nullptr;
     lv_obj_t * glance_eta_ = nullptr;
-    lv_obj_t * glance_sub_ = nullptr;
+    lv_obj_t * glance_rem_ = nullptr;
+    lv_obj_t * glance_speed_img_ = nullptr;
+    lv_obj_t * glance_speed_unit_ = nullptr;
 
-    // Mode 3: Compass / Beeline View
+    // Mode 3: Production Aviation/Moto HSI Compass Rose
     lv_obj_t * compass_ = nullptr;
-    lv_obj_t * compass_ring_ = nullptr;
+    lv_obj_t * compass_img_ = nullptr;
     lv_obj_t * compass_cardinals_[4] = {};  // N, E, S, W
-    lv_obj_t * compass_dest_dot_ = nullptr;
     lv_obj_t * compass_needle_ = nullptr;
     lv_obj_t * compass_dist_ = nullptr;
     lv_obj_t * compass_heading_ = nullptr;
-    lv_obj_t * compass_eta_ = nullptr;
+    lv_obj_t * compass_sub_ = nullptr;
 
-    // Mode 4: Ride Telemetry & StopWatch Cockpit
+    // Mode 4: Pure Motorcycle Lean-Angle Gauge + Trip + Tactile Controls
     lv_obj_t * telemetry_ = nullptr;
+    lv_obj_t * telem_lean_img_ = nullptr;
     lv_obj_t * telem_lean_val_ = nullptr;
-    lv_obj_t * telem_lean_bg_ = nullptr;
-    lv_obj_t * telem_lean_fill_ = nullptr;
-    lv_obj_t * telem_lean_tick_ = nullptr;
     lv_obj_t * telem_lean_peak_ = nullptr;
-    lv_obj_t * telem_speed_ = nullptr;
-    lv_obj_t * telem_speed_unit_ = nullptr;
     lv_obj_t * telem_trip_ = nullptr;
     lv_obj_t * telem_trip_state_ = nullptr;
     lv_obj_t * telem_btn_theme_ = nullptr;
@@ -214,8 +232,13 @@ private:
     lv_obj_t * standby_ble_ = nullptr;
     lv_obj_t * standby_bat_ = nullptr;
 
+    // PSRAM-backed raster buffers.
     MapBuffer base_;
-    MapBuffer composite_;
+    MapBuffer viewport_;
+    MapBuffer compass_bg_;
+    MapBuffer compass_buf_;
+    MapBuffer lean_bg_;
+    MapBuffer lean_buf_;
     int map_w_ = 0;
     int map_h_ = 0;
     geo::Bounds map_bounds_{};
@@ -224,23 +247,50 @@ private:
     bool geometry_only_ = false;
     bool has_basemap_ = false;
 
+    // A8 icon & numeral bitmaps.
     uint8_t * icon_bitmap_ = nullptr;
     uint8_t * glance_icon_bitmap_ = nullptr;
     uint8_t * then_icon_bitmap_ = nullptr;
+    uint8_t * glance_speed_bitmap_ = nullptr;
     uint8_t * puck_arrow_bitmap_ = nullptr;
     uint8_t * compass_needle_bitmap_ = nullptr;
     uint8_t * standby_dart_bitmap_ = nullptr;
     int icon_maneuver_ = -1;
     int glance_maneuver_ = -1;
     int then_maneuver_ = -1;
+    char glance_speed_cache_[12] = {};
     int puck_bearing_bucket_ = -1;
     int compass_bucket_ = -1;
+    int compass_rose_hdg_bucket_ = -999;
+    int compass_rose_tgt_bucket_ = -999;
+    bool compass_rose_has_tgt_ = false;
+    int lean_render_key_ = -999999;
+    uint32_t now_ms_ = 0;
+    uint32_t last_compass_render_ms_ = 0;
+    uint32_t last_lean_render_ms_ = 0;
+    uint32_t last_compass_us_ = 0;
+    uint32_t max_compass_us_ = 0;
+    uint32_t compass_frames_ = 0;
+    uint32_t last_lean_us_ = 0;
+
+    // Viewport dirty tracking (avoid unnecessary 468x468 resamples).
+    int vp_last_zoom_ = -99;
+    int vp_last_mx_ = -9999;
+    int vp_last_my_ = -9999;
+    bool vp_last_night_ = false;
+    bool vp_dirty_ = true;
 
     static constexpr int kPuckSize = 38;
     static constexpr int kPuckArrowSize = 24;
     static constexpr int kIconSize = 48;
-    static constexpr int kThenIconSize = 20;
-    static constexpr int kCompassNeedleSize = 88;
+    static constexpr int kGlanceIconSize = 58;
+    static constexpr int kThenIconSize = 26;
+    static constexpr int kGlanceSpeedW = 220;
+    static constexpr int kGlanceSpeedH = 66;
+    static constexpr int kCompassSize = 404;
+    static constexpr int kCompassNeedleSize = 100;
+    static constexpr int kLeanW = 340;
+    static constexpr int kLeanH = 184;
     static constexpr int kLimitSize = 64;
 
     int card_y_ = 0;
@@ -259,17 +309,17 @@ private:
     bool marker_shown_ = false;
     int marker_x_ = 0;
     int marker_y_ = 0;
-    int map_offset_x_ = 0;
-    int map_offset_y_ = 0;
     uint32_t status_colour_ = 0;
     int limit_font_bucket_ = -1;
     uint32_t limit_text_colour_ = 0;
 
     NavScreenMode mode_ = NavScreenMode::Map;
-    int zoom_step_ = 0;  // 0=1.0x, 1=1.5x, 2=2.0x
+    int zoom_step_ = 0;  // -2=0.7x, -1=0.8x, 0=1.0x, +1=1.5x, +2=2.1x
     uint32_t zoom_pill_until_ms_ = 0;
     bool night_mode_ = false;
     bool metric_ = true;
+    int tz_offset_min_ = 0;
+    bool have_tz_offset_ = false;
     int standby_dx_ = 0;
     int standby_dy_ = 0;
     TelemetryData telemetry_cache_{};
