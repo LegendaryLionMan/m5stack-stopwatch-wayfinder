@@ -244,6 +244,86 @@ void NavApp::process_frame(const tpath::Frame & frame)
         }
     }
 
+    if (frame.type == TPATH_MSG_HELLO) {
+        tpath::Hello h;
+        if (tpath::parse_hello(frame, h)) {
+            const char * tz_tag = std::strstr(h.name.c_str(), "|TZ");
+            if (tz_tag != nullptr) {
+                char * endp = nullptr;
+                const long off_min = std::strtol(tz_tag + 3, &endp, 10);
+                if (endp != tz_tag + 3 && off_min >= -720 && off_min <= 840) {
+                    face_.set_tz_offset_min(static_cast<int>(off_min));
+                    // POSIX TZ sign is inverted relative to UTC offset (UTC+1 -> UTC-1:00).
+                    const long abs_m = std::labs(off_min);
+                    const char posix_sign = (off_min > 0) ? '-' : '+';
+                    if (off_min == 0) {
+                        std::snprintf(config_.tz, sizeof(config_.tz), "UTC0");
+                    } else {
+                        std::snprintf(config_.tz, sizeof(config_.tz), "UTC%c%ld:%02ld",
+                                      posix_sign, abs_m / 60, abs_m % 60);
+                    }
+#ifndef _WIN32
+                    setenv("TZ", config_.tz, 1);
+                    tzset();
+#endif
+                    log_event("TZ synced from phone");
+                }
+            }
+        }
+    }
+    if (frame.type == TPATH_MSG_FIX) {
+        tpath::Fix fx;
+        if (tpath::parse_fix(frame, fx)) {
+            if (fx.unix_time >= 1577836800u) {
+                const time_t now_sys = std::time(nullptr);
+                const long long diff = std::llabs(static_cast<long long>(fx.unix_time) -
+                                                  static_cast<long long>(now_sys));
+                if (now_sys < 1577836800 || diff > 60) {
+                    const time_t epoch_t = static_cast<time_t>(fx.unix_time);
+#ifndef _WIN32
+                    struct timeval tv{};
+                    tv.tv_sec = epoch_t;
+                    settimeofday(&tv, nullptr);
+                    setenv("TZ", config_.tz, 1);
+                    tzset();
+#endif
+                    if (M5.Rtc.isEnabled()) {
+                        struct tm utc{};
+#ifdef _WIN32
+                        if (gmtime_s(&utc, &epoch_t) == 0) M5.Rtc.setDateTime(&utc);
+#else
+                        if (gmtime_r(&epoch_t, &utc) != nullptr) M5.Rtc.setDateTime(&utc);
+#endif
+                    }
+                }
+            }
+            if ((fx.flags & TPATH_FIX_HAS_BEARING) != 0) {
+                double target_deg = static_cast<double>(fx.bearing_deg_x10) / 10.0;
+                target_deg = std::fmod(target_deg, 360.0);
+                if (target_deg < 0.0) target_deg += 360.0;
+                double phone_moved = 999.0;
+                if (last_phone_bearing_deg_ >= 0.0) {
+                    phone_moved = std::fabs(target_deg - last_phone_bearing_deg_);
+                    if (phone_moved > 180.0) phone_moved = 360.0 - phone_moved;
+                }
+                last_phone_bearing_deg_ = target_deg;
+                // Only pull the watch compass when phone actually turned (>=3 deg)
+                // or rider is moving (>=7.2 km/h), so a stationary phone on a desk
+                // never snaps the watch gyro compass back.
+                if (!have_phone_heading_) {
+                    fused_heading_deg_ = target_deg;
+                    have_phone_heading_ = true;
+                } else if (phone_moved >= 3.0 || fx.speed_cms >= 200) {
+                    double delta = target_deg - fused_heading_deg_;
+                    while (delta > 180.0) delta -= 360.0;
+                    while (delta < -180.0) delta += 360.0;
+                    fused_heading_deg_ += (std::fabs(delta) > 45.0) ? delta : (delta * 0.4);
+                    fused_heading_deg_ = std::fmod(fused_heading_deg_, 360.0);
+                    if (fused_heading_deg_ < 0.0) fused_heading_deg_ += 360.0;
+                }
+            }
+        }
+    }
     if (frame.type == TPATH_MSG_ROUTE_META) {
         route_decode_start_ms_ = millis();
         last_pre_step_idx_ = -1;
@@ -510,9 +590,9 @@ void NavApp::service_alerts(uint32_t now_ms)
 
 void NavApp::request_zoom_change(int delta, uint32_t now_ms)
 {
-    const int next_step = std::max(0, std::min(2, face_.zoom_step() + delta));
+    const int next_step = std::max(-2, std::min(2, face_.zoom_step() + delta));
     face_.set_zoom_step(next_step, now_ms);
-    req_zoom_ = std::max(13, std::min(18, req_zoom_ + delta));
+    req_zoom_ = std::max(13, std::min(18, 15 + next_step));
     tpath::Frame frame = tpath::make_request(TPATH_REQ_RECENTER, static_cast<uint16_t>(req_zoom_));
     frame.seq = out_seq_++;
     ble_.send(frame);
@@ -586,18 +666,31 @@ void NavApp::on_tick(const AppContext & ctx)
     if (!started_) return;
     const uint32_t dt_ms = ctx.now_ms - last_tick_ms_;
     last_tick_ms_ = ctx.now_ms;
+    if (ctx.now_ms > 3000u && dt_ms > max_loop_dt_ms_ && dt_ms < 60000u) {
+        max_loop_dt_ms_ = dt_ms;
+    }
+    face_.set_now_ms(ctx.now_ms);
+    last_gyro_yaw_dps_ = std::isfinite(ctx.gyro_yaw_dps) ? ctx.gyro_yaw_dps : 0.0f;
 
     feedback_.tick(ctx.now_ms);
     service_decode();
     drain_pending();
     model_.tick(ctx.now_ms);
 
-    // Lean-angle tracking & peak record.
-    lean_cur_deg_ = ctx.lean_deg - lean_zero_deg_;
+    // Lean-angle tracking & peak record (clamped so desk/upside-down noise cannot wrap to +-180).
+    lean_cur_deg_ = std::max(-65.0f, std::min(65.0f, ctx.lean_deg - lean_zero_deg_));
     if (lean_cur_deg_ < 0.0f && -lean_cur_deg_ > lean_peak_left_) {
         lean_peak_left_ = -lean_cur_deg_;
     } else if (lean_cur_deg_ > 0.0f && lean_cur_deg_ > lean_peak_right_) {
         lean_peak_right_ = lean_cur_deg_;
+    }
+
+    // Live compass fusion: integrate watch BMI270 yaw gyro between phone updates.
+    if (!stress_active_ && dt_ms > 0 && dt_ms < 500u && std::fabs(last_gyro_yaw_dps_) > 1.8f) {
+        fused_heading_deg_ -= static_cast<double>(last_gyro_yaw_dps_) * (static_cast<double>(dt_ms) / 1000.0);
+        if (!std::isfinite(fused_heading_deg_)) fused_heading_deg_ = 0.0;
+        fused_heading_deg_ = std::fmod(fused_heading_deg_, 360.0);
+        if (fused_heading_deg_ < 0.0) fused_heading_deg_ += 360.0;
     }
 
     // Max speed & trip stopwatch.
@@ -636,16 +729,18 @@ void NavApp::on_tick(const AppContext & ctx)
     const nav::State state = model_.state();
     const bool has_content = model_.has_route() || model_.basemap().valid;
     const bool navigating =
-        has_content &&
-        (state == nav::State::RouteReady || state == nav::State::BasemapLoading ||
-         state == nav::State::Navigating || state == nav::State::Degraded);
+        stress_active_ ||
+        (has_content &&
+         (state == nav::State::RouteReady || state == nav::State::BasemapLoading ||
+          state == nav::State::Navigating || state == nav::State::Degraded));
 
     face_.set_view_mode(model_.view_mode());
     face_.set_navigating(navigating);
     face_.set_visible(true);
+    face_.set_heading_deg(fused_heading_deg_);
     face_.set_route(model_.route(), model_.route_bounds(), model_.route_is_geometry_only());
     if (model_.has_fix()) {
-        face_.set_position(model_.position(), model_.bearing_deg_x10() / 10.0, true);
+        face_.set_position(model_.position(), fused_heading_deg_, true);
     }
     face_.update_hud(model_);
 
@@ -730,9 +825,12 @@ bool NavApp::on_button(ButtonId btn, ButtonEvent ev, const AppContext & ctx)
             M5.Display.setBrightness(desired_brightness(ctx));
             feedback_.play_mode_click();
         } else if (m == ui::NavScreenMode::Map) {
-            const int next = (face_.zoom_step() + 1) % 3;
-            const int delta = next - face_.zoom_step();
-            request_zoom_change(delta, ctx.now_ms);
+            // 0 -> +1 -> +2 -> -1 -> -2 -> 0
+            const int next = (face_.zoom_step() == 0) ? 1
+                             : (face_.zoom_step() == 1 ? 2
+                                : (face_.zoom_step() == 2 ? -1
+                                   : (face_.zoom_step() == -1 ? -2 : 0)));
+            request_zoom_change(next - face_.zoom_step(), ctx.now_ms);
         } else if (m == ui::NavScreenMode::Telemetry) {
             trip_running_ = !trip_running_;
             feedback_.play_mode_click();
@@ -879,6 +977,9 @@ void NavApp::process_serial_line(const char * line, size_t len, const AppContext
             "\"usb_powered\":%s,\"dram_kb\":%u,\"psram_kb\":%u,"
             "\"ble_connected\":%s,\"mode\":%u,\"navigating\":%s,"
             "\"lean_deg\":%.1f,\"peak_left\":%.1f,\"peak_right\":%.1f,"
+            "\"heading_deg\":%.1f,\"gyro_yaw_dps\":%.1f,"
+            "\"compass_us\":%lu,\"max_compass_us\":%lu,\"compass_frames\":%lu,"
+            "\"lean_us\":%lu,\"max_loop_ms\":%lu,"
             "\"max_kmh\":%u,\"coredump\":%s}\n",
             static_cast<unsigned>(ctx.battery_pct),
             ctx.battery_valid ? "true" : "false",
@@ -893,8 +994,54 @@ void NavApp::process_serial_line(const char * line, size_t len, const AppContext
             static_cast<double>(lean_cur_deg_),
             static_cast<double>(lean_peak_left_),
             static_cast<double>(lean_peak_right_),
+            fused_heading_deg_,
+            static_cast<double>(last_gyro_yaw_dps_),
+            static_cast<unsigned long>(face_.last_compass_us()),
+            static_cast<unsigned long>(face_.max_compass_us()),
+            static_cast<unsigned long>(face_.compass_frames()),
+            static_cast<unsigned long>(face_.last_lean_us()),
+            static_cast<unsigned long>(max_loop_dt_ms_),
             static_cast<unsigned>(max_kmh_),
             ctx.coredump_present ? "true" : "false");
+        return;
+    }
+    if (has_cmd("stress_compass")) {
+        if (std::strstr(line, "\"exit_stress\":true") != nullptr) {
+            stress_active_ = false;
+            Serial.println("@JSON:{\"ok\":true,\"cmd\":\"stress_compass\",\"stress\":false}");
+            return;
+        }
+        if (std::strstr(line, "\"reset_perf\":true") != nullptr) {
+            face_.reset_perf_stats();
+            max_loop_dt_ms_ = 0;
+        }
+        if (std::strstr(line, "\"enter\":true") != nullptr) {
+            stress_active_ = true;
+            face_.set_navigating(true);
+            face_.set_mode(ui::NavScreenMode::Compass);
+        }
+        const char * hp = std::strstr(line, "\"hdg\"");
+        if (hp != nullptr) {
+            hp = std::strchr(hp, ':');
+            if (hp != nullptr) {
+                double h = std::strtod(hp + 1, nullptr);
+                if (std::isfinite(h)) {
+                    h = std::fmod(h, 360.0);
+                    if (h < 0.0) h += 360.0;
+                    fused_heading_deg_ = h;
+                    face_.set_heading_deg(h);
+                }
+            }
+        }
+        face_.update_hud(model_);
+        Serial.printf(
+            "@JSON:{\"ok\":true,\"cmd\":\"stress_compass\",\"hdg\":%.1f,"
+            "\"compass_us\":%lu,\"max_compass_us\":%lu,\"frames\":%lu,\"max_loop_ms\":%lu}\n",
+            fused_heading_deg_,
+            static_cast<unsigned long>(face_.last_compass_us()),
+            static_cast<unsigned long>(face_.max_compass_us()),
+            static_cast<unsigned long>(face_.compass_frames()),
+            static_cast<unsigned long>(max_loop_dt_ms_));
         return;
     }
     if (has_cmd("get_nav_config")) {

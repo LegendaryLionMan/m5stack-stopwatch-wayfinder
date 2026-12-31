@@ -195,6 +195,30 @@ private fun notificationChecks() {
     )
     expect("thenManeuver parsed EN", Tpath.MAN_TURN_LEFT, withThen?.thenManeuver)
 
+    val withThenPt = NavNotificationParser.parse(
+        RawNavNotification(
+            "com.google.android.apps.maps",
+            true,
+            "200 m",
+            "Siga em frente para R. Mira Vila em seguida vire à esquerda",
+            "4 min · 1.2 km",
+            null,
+        ),
+    )
+    expect("thenManeuver parsed PT em seguida", Tpath.MAN_TURN_LEFT, withThenPt?.thenManeuver)
+
+    val withThenPt2 = NavNotificationParser.parse(
+        RawNavNotification(
+            "com.google.android.apps.maps",
+            true,
+            "120 m",
+            "Continue a seguir vire à direita",
+            "2 min · 500 m",
+            null,
+        ),
+    )
+    expect("thenManeuver parsed PT a seguir", Tpath.MAN_TURN_RIGHT, withThenPt2?.thenManeuver)
+
     val withThenRoute = withThen?.let {
         MirrorRouteBuilder.build(it, LatLon(47.3769, 8.5417), 90.0, 99)
     }
@@ -354,16 +378,16 @@ private fun mercatorChecks() {
     check("lon round trip", abs(WebMercatorMath.lonFromMercatorX(mx) - lon) < 1e-9)
     check("lat round trip", abs(WebMercatorMath.latFromMercatorY(my) - lat) < 1e-9)
 
-    val vp = WebMercatorMath.viewportAround(lat, lon, 16, 936)
+    val vp = WebMercatorMath.viewportAround(lat, lon, 16, 468)
     expect("vp zoom", 16, vp.zoom)
-    expect("vp size", 936, vp.sizePx)
+    expect("vp size", 468, vp.sizePx)
     check("center inside vp lat", lat > vp.south && lat < vp.north)
     check("center inside vp lon", lon > vp.west && lon < vp.east)
     check("tx1 >= tx0", vp.tx1 >= vp.tx0)
     check("ty1 >= ty0", vp.ty1 >= vp.ty0)
 
-    val zSmall = WebMercatorMath.chooseZoomForBounds(47.37, 8.53, 47.38, 8.545, 936, 11, 16)
-    val zBig = WebMercatorMath.chooseZoomForBounds(47.20, 8.30, 47.60, 8.80, 936, 11, 16)
+    val zSmall = WebMercatorMath.chooseZoomForBounds(47.37, 8.53, 47.38, 8.545, 468, 11, 16)
+    val zBig = WebMercatorMath.chooseZoomForBounds(47.20, 8.30, 47.60, 8.80, 468, 11, 16)
     check("small route picks higher zoom ($zSmall > $zBig)", zSmall > zBig)
 
     expect("center not near edge", false, WebMercatorMath.isNearEdge(lat, lon, vp.south, vp.west, vp.north, vp.east))

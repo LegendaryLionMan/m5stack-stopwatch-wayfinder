@@ -122,6 +122,12 @@ private:
     float lean_cur_deg_ = 0.0f;
     float lean_peak_left_ = 0.0f;
     float lean_peak_right_ = 0.0f;
+    double fused_heading_deg_ = 0.0;
+    double last_phone_bearing_deg_ = -999.0;
+    bool have_phone_heading_ = false;
+    bool stress_active_ = false;
+    float last_gyro_yaw_dps_ = 0.0f;
+    uint32_t max_loop_dt_ms_ = 0;
     bool trip_running_ = false;
     uint32_t trip_elapsed_ms_ = 0;
     double trip_distance_m_ = 0.0;

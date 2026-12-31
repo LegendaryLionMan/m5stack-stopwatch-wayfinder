@@ -1,5 +1,5 @@
 diff --git a/src/main_esp32.cpp b/src/main_esp32.cpp
-index 1f84fa4..38dbe12 100644
+index 1f84fa4..d063b7c 100644
 --- a/src/main_esp32.cpp
 +++ b/src/main_esp32.cpp
 @@ -9,6 +9,7 @@
@@ -10,18 +10,19 @@ index 1f84fa4..38dbe12 100644
  #include "hw/device_display.h"
  #include "hw/device_feedback.h"
  #include "hw/device_portal.h"
-@@ -47,6 +48,10 @@ watch::WatchConfig s_config;
+@@ -47,6 +48,11 @@ watch::WatchConfig s_config;
  watch::hw::BootHealth s_boot_health;
  watch::ChronoSession s_chrono;
  watch::CountdownTimer s_timer;
 +watch::NavApp s_nav_app;
 +watch::AppContext s_nav_ctx{};
 +float s_lean_deg_lp = 0.0f;
++float s_gyro_yaw_dps = 0.0f;
 +uint32_t s_last_lean_ms = 0;
  
  uint32_t s_boot_ms = 0;
  uint32_t s_last_ui_ms = 0;
-@@ -258,6 +263,13 @@ void stop_wifi_radio() {
+@@ -258,6 +264,13 @@ void stop_wifi_radio() {
  }
  
  void start_wifi_sync(uint32_t now) {
@@ -35,7 +36,7 @@ index 1f84fa4..38dbe12 100644
      if (!s_wifi_listener_registered) {
          WiFi.onEvent(log_wifi_event);
          s_wifi_listener_registered = true;
-@@ -283,6 +295,11 @@ void start_wifi_sync(uint32_t now) {
+@@ -283,6 +296,11 @@ void start_wifi_sync(uint32_t now) {
  bool read_clock(watch::State * state);
  
  void update_network(uint32_t now) {
@@ -47,7 +48,7 @@ index 1f84fa4..38dbe12 100644
      // Harvest completed background Open-Meteo fetch without blocking loop().
      if (s_weather_task_done && !s_weather_task_running) {
          s_weather_task_done = false;
-@@ -458,6 +475,99 @@ void on_row3_tapped(bool right_side) {
+@@ -458,6 +476,99 @@ void on_row3_tapped(bool right_side) {
  }
  
  void handle_buttons(uint32_t now) {
@@ -107,11 +108,11 @@ index 1f84fa4..38dbe12 100644
 +                s_touch_active = false;
 +                const int dx = s_tx_last - s_tx0;
 +                const int dy = s_ty_last - s_ty0;
-+                if (abs(dx) >= 55 && abs(dx) >= abs(dy)) {
++                if (abs(dx) >= 44 && abs(dx) >= abs(dy)) {
 +                    s_nav_app.on_gesture(dx < 0 ? watch::TouchGesture::SwipeLeft
 +                                                : watch::TouchGesture::SwipeRight,
 +                                         s_tx0, s_ty0, s_nav_ctx);
-+                } else if (abs(dy) >= 55) {
++                } else if (abs(dy) >= 44) {
 +                    s_nav_app.on_gesture(dy < 0 ? watch::TouchGesture::SwipeUp
 +                                                : watch::TouchGesture::SwipeDown,
 +                                         s_tx0, s_ty0, s_nav_ctx);
@@ -147,7 +148,7 @@ index 1f84fa4..38dbe12 100644
      static bool s_btnb_consumed_on_press = false;
      const bool any_edge =
          M5.BtnA.wasPressed() || M5.BtnB.wasPressed() || M5.BtnB.wasHold() ||
-@@ -741,6 +851,11 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
+@@ -741,6 +852,11 @@ void apply_portal_events(const watch::hw::PortalEvents& ev, uint32_t now) {
  
  void maybe_sleep_on_battery(uint32_t now) {
      if (s_config.sleep_timeout_s == 0U) return;
@@ -159,7 +160,7 @@ index 1f84fa4..38dbe12 100644
      if (s_chrono.running || s_timer.running || s_timer.finished ||
          s_state.alarm_ringing || s_wifi_sync != WifiSyncState::Off) {
          return;
-@@ -829,6 +944,12 @@ void setup() {
+@@ -829,6 +945,12 @@ void setup() {
      watch::ui::set_row3_tap_cb(on_row3_tapped);
  
      watch::ui::create(lv_screen_active());
@@ -172,20 +173,34 @@ index 1f84fa4..38dbe12 100644
      s_base_brightness = M5.Display.getBrightness();
      if (s_base_brightness == 0) s_base_brightness = 180;
  
-@@ -866,6 +987,44 @@ void loop() {
+@@ -864,8 +986,70 @@ void loop() {
+ #if STOPWATCH_BENCH
+     const int64_t loop_t0 = esp_timer_get_time();
  #endif
++    static uint8_t s_applied_nav_brightness = 0xFF;
++    static uint32_t s_max_disp_ms = 0, s_max_imu_ms = 0, s_max_tick_ms = 0;
++    static uint32_t s_max_ser_ms = 0, s_max_pwr_ms = 0, s_max_lvgl_ms = 0;
++    const uint32_t t_disp0 = millis();
      watch::hw::poll_display();
      const uint32_t now = millis();
++    const bool record_prof = (now > 3000U);
++    if (record_prof && (now - t_disp0) > s_max_disp_ms) s_max_disp_ms = now - t_disp0;
++
++    const bool nav_active = watch::NavApp::session_active();
 +    {
 +        if (M5.Imu.isEnabled() && (now - s_last_lean_ms >= 50U)) {
++            const uint32_t t_imu0 = millis();
 +            s_last_lean_ms = now;
 +            if (M5.Imu.update() != m5::IMU_Class::sensor_mask_none) {
 +                const auto imud = M5.Imu.getImuData();
-+                const float raw_deg = atan2f(imud.accel.x, imud.accel.z) * 57.29578f;
++                const float raw_deg = atan2f(imud.accel.x, fabsf(imud.accel.z) + 0.05f) * 57.29578f;
 +                if (isfinite(raw_deg)) {
 +                    s_lean_deg_lp = 0.78f * s_lean_deg_lp + 0.22f * raw_deg;
 +                }
++                s_gyro_yaw_dps = isfinite(imud.gyro.z) ? imud.gyro.z : 0.0f;
 +            }
++            const uint32_t imu_dt = millis() - t_imu0;
++            if (record_prof && imu_dt > s_max_imu_ms) s_max_imu_ms = imu_dt;
 +        }
 +        s_nav_ctx.now_ms = now;
 +        s_nav_ctx.usb_powered = (s_state.vbus_mv >= 4000U) || s_state.battery_charging;
@@ -194,32 +209,123 @@ index 1f84fa4..38dbe12 100644
 +        s_nav_ctx.battery_pct = s_state.battery_percent;
 +        s_nav_ctx.battery_valid = s_state.battery_valid;
 +        s_nav_ctx.lean_deg = s_lean_deg_lp;
++        s_nav_ctx.gyro_yaw_dps = s_gyro_yaw_dps;
 +        s_nav_ctx.imu_available = s_state.imu_available;
 +        s_nav_ctx.coredump_present = s_state.coredump_present;
 +        s_nav_ctx.free_dram_kb = s_state.free_dram_kb;
 +        s_nav_ctx.free_psram_kb = s_state.free_psram_kb;
++
++        const uint32_t t_tick0 = millis();
 +        s_nav_app.on_tick(s_nav_ctx);
-+        if (watch::NavApp::session_active()) {
++        const uint32_t tick_dt = millis() - t_tick0;
++        if (record_prof && tick_dt > s_max_tick_ms) s_max_tick_ms = tick_dt;
++
++        if (nav_active) {
++            const uint32_t t_ser0 = millis();
 +            s_nav_app.poll_serial(s_nav_ctx);
++            const uint32_t ser_dt = millis() - t_ser0;
++            if (record_prof && ser_dt > s_max_ser_ms) s_max_ser_ms = ser_dt;
 +            if (s_nav_app.take_erase_coredump_request() && watch::hw::erase_coredump()) {
 +                s_state.coredump_present = false;
 +                s_boot_health.coredump_present = false;
 +                s_boot_health.coredump_summary[0] = '\0';
 +            }
-+            if (s_nav_app.navigating()) {
-+                mark_user_activity(now);
-+                M5.Display.setBrightness(s_nav_app.desired_brightness(s_nav_ctx));
-+            } else if (s_nav_ctx.usb_powered) {
-+                M5.Display.setBrightness(s_nav_app.desired_brightness(s_nav_ctx));
++            if (s_nav_app.navigating() || s_nav_ctx.usb_powered) {
++                s_last_activity_ms = now;
++                watch::hw::set_cpu_mhz(240);
++                const uint8_t target_b = s_nav_app.desired_brightness(s_nav_ctx);
++                if (target_b != s_applied_nav_brightness) {
++                    s_applied_nav_brightness = target_b;
++                    M5.Display.setBrightness(target_b);
++                }
 +            }
 +        }
 +    }
      const uint32_t dt_ms = now - s_last_loop_ms;
      s_last_loop_ms = now;
      lv_tick_inc(now - s_last_lv_tick_ms);
-@@ -920,12 +1079,14 @@ void loop() {
-         record_lap_action();
+@@ -878,146 +1062,160 @@ void loop() {
+         }
      }
+ 
+-    if (s_state.segment_test_active &&
+-        static_cast<int32_t>(now - s_seg_test_until_ms) >= 0) {
+-        s_state.segment_test_active = false;
+-        watch::ui::set_state(s_state);
+-    }
++    handle_buttons(now);
+ 
+-    if (s_chrono.running) {
+-        s_chrono.elapsed_ms += dt_ms;
+-    }
+-    if (watch::timer_tick(&s_timer, dt_ms)) {
+-        mark_user_activity(now);
+-        watch::ui::set_mode(watch::ui::FaceMode::Timer);
+-        watch::hw::play_alarm_burst(s_config.retro_melody);
+-        s_last_alarm_burst_ms = now;
+-        watch::log_push("Timer finished!");
+-    }
++    if (!nav_active) {
++        if (s_state.segment_test_active &&
++            static_cast<int32_t>(now - s_seg_test_until_ms) >= 0) {
++            s_state.segment_test_active = false;
++            watch::ui::set_state(s_state);
++        }
+ 
+-    if ((s_timer.finished || s_state.alarm_ringing) &&
+-        (now - s_last_alarm_burst_ms >= 2200U)) {
+-        watch::hw::play_alarm_burst(s_config.retro_melody);
+-        s_last_alarm_burst_ms = now;
+-    }
++        if (s_chrono.running) {
++            s_chrono.elapsed_ms += dt_ms;
++        }
++        if (watch::timer_tick(&s_timer, dt_ms)) {
++            mark_user_activity(now);
++            watch::ui::set_mode(watch::ui::FaceMode::Timer);
++            watch::hw::play_alarm_burst(s_config.retro_melody);
++            s_last_alarm_burst_ms = now;
++            watch::log_push("Timer finished!");
++        }
+ 
+-    handle_buttons(now);
++        if ((s_timer.finished || s_state.alarm_ringing) &&
++            (now - s_last_alarm_burst_ms >= 2200U)) {
++            watch::hw::play_alarm_burst(s_config.retro_melody);
++            s_last_alarm_burst_ms = now;
++        }
+ 
+-    const auto imu = watch::hw::poll_feedback(
+-        now, s_state.aod_active || (now - s_last_activity_ms >= 3000U));
+-    s_state.imu_available = imu.available;
+-    s_state.step_count = imu.step_count;
+-    if (imu.tilt_wake_triggered) {
+-        mark_user_activity(now);
+-        if (!watch::ui::el_backlight_active()) {
+-            watch::ui::set_el_backlight(true);
++        const auto imu = watch::hw::poll_feedback(
++            now, s_state.aod_active || (now - s_last_activity_ms >= 3000U));
++        s_state.imu_available = imu.available;
++        s_state.step_count = imu.step_count;
++        if (imu.tilt_wake_triggered) {
++            mark_user_activity(now);
++            if (!watch::ui::el_backlight_active()) {
++                watch::ui::set_el_backlight(true);
++            }
++        }
++        if (imu.shake_triggered &&
++            watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch &&
++            s_chrono.running) {
++            mark_user_activity(now);
++            record_lap_action();
+         }
+-    }
+-    if (imu.shake_triggered &&
+-        watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch &&
+-        s_chrono.running) {
+-        mark_user_activity(now);
+-        record_lap_action();
+-    }
  
 -    watch::hw::PortalRuntimeContext pctx{};
 -    pctx.state = &s_state;
@@ -227,14 +333,220 @@ index 1f84fa4..38dbe12 100644
 -    pctx.coredump_summary = s_boot_health.coredump_summary;
 -    pctx.reset_reason = reset_reason_name(esp_reset_reason());
 -    apply_portal_events(watch::hw::poll_portal_and_serial(pctx), now);
-+    if (!watch::NavApp::session_active()) {
 +        watch::hw::PortalRuntimeContext pctx{};
 +        pctx.state = &s_state;
 +        pctx.config = &s_config;
 +        pctx.coredump_summary = s_boot_health.coredump_summary;
 +        pctx.reset_reason = reset_reason_name(esp_reset_reason());
 +        apply_portal_events(watch::hw::poll_portal_and_serial(pctx), now);
++
++        update_network(now);
++        read_clock(&s_state);
 +    }
  
-     update_network(now);
-     read_clock(&s_state);
+-    update_network(now);
+-    read_clock(&s_state);
+     if (now - s_last_power_poll_ms >= kPowerPollMs) {
++        const uint32_t t_pwr0 = millis();
+         s_last_power_poll_ms = now;
+         watch::hw::sample_power_and_memory(&s_state);
+-    }
++        const uint32_t pwr_dt = millis() - t_pwr0;
++        if (record_prof && pwr_dt > s_max_pwr_ms) s_max_pwr_ms = pwr_dt;
++    }
++
++    bool busy = nav_active && (s_nav_app.navigating() || s_nav_ctx.usb_powered);
++    if (!nav_active) {
++        // Daily alarm trigger (latched once per minute on matching day+hour+min).
++        if (watch::alarm_matches(s_state, s_config)) {
++            const int32_t day_min_key =
++                static_cast<int32_t>(s_state.day) * 1440 +
++                static_cast<int32_t>(s_state.hour) * 60 + s_state.minute;
++            if (s_last_alarm_day_min != day_min_key) {
++                s_last_alarm_day_min = day_min_key;
++                s_state.alarm_ringing = true;
++                mark_user_activity(now);
++                watch::ui::set_mode(watch::ui::FaceMode::Alarm);
++                watch::hw::play_alarm_burst(s_config.retro_melody);
++                s_last_alarm_burst_ms = now;
++                watch::log_push_fmt("Alarm! %02u:%02u",
++                                    static_cast<unsigned>(s_config.alarm_hour),
++                                    static_cast<unsigned>(s_config.alarm_minute));
++            }
++        }
+ 
+-    // Daily alarm trigger (latched once per minute on matching day+hour+min).
+-    if (watch::alarm_matches(s_state, s_config)) {
+-        const int32_t day_min_key =
+-            static_cast<int32_t>(s_state.day) * 1440 +
+-            static_cast<int32_t>(s_state.hour) * 60 + s_state.minute;
+-        if (s_last_alarm_day_min != day_min_key) {
+-            s_last_alarm_day_min = day_min_key;
+-            s_state.alarm_ringing = true;
+-            mark_user_activity(now);
+-            watch::ui::set_mode(watch::ui::FaceMode::Alarm);
+-            watch::hw::play_alarm_burst(s_config.retro_melody);
+-            s_last_alarm_burst_ms = now;
+-            watch::log_push_fmt("Alarm! %02u:%02u",
+-                                static_cast<unsigned>(s_config.alarm_hour),
+-                                static_cast<unsigned>(s_config.alarm_minute));
++        // Top-of-hour Casio chime respecting Night Quiet Hours (23:00-06:59).
++        if (s_state.time_valid && s_state.minute == 0U && s_state.second <= 1U &&
++            s_last_chime_hour != static_cast<int16_t>(s_state.hour)) {
++            s_last_chime_hour = static_cast<int16_t>(s_state.hour);
++            if (watch::should_chime_at_hour(s_state.hour, s_config)) {
++                watch::hw::play_hourly_chime();
++                watch::log_push_fmt("Chime %02u:00", static_cast<unsigned>(s_state.hour));
++            }
++        } else if (s_state.time_valid && s_state.minute != 0U) {
++            s_last_chime_hour = -1;
+         }
+-    }
+ 
+-    // Top-of-hour Casio chime respecting Night Quiet Hours (23:00-06:59).
+-    if (s_state.time_valid && s_state.minute == 0U && s_state.second <= 1U &&
+-        s_last_chime_hour != static_cast<int16_t>(s_state.hour)) {
+-        s_last_chime_hour = static_cast<int16_t>(s_state.hour);
+-        if (watch::should_chime_at_hour(s_state.hour, s_config)) {
+-            watch::hw::play_hourly_chime();
+-            watch::log_push_fmt("Chime %02u:00", static_cast<unsigned>(s_state.hour));
++        // EL backlight timeout controlled dynamically by NVS setting.
++        const uint32_t el_timeout_ms =
++            static_cast<uint32_t>(s_config.el_backlight_s) * 1000UL;
++        const bool el_now = watch::ui::el_backlight_active();
++        if (el_now && !s_el_prev_on) {
++            s_el_started_ms = now;
++            M5.Display.setBrightness(255);
++        } else if (el_now && (now - s_el_started_ms >= el_timeout_ms)) {
++            watch::ui::set_el_backlight(false);
++            M5.Display.setBrightness(s_state.aod_active ? 28 : s_base_brightness);
++        } else if (!el_now && s_el_prev_on) {
++            M5.Display.setBrightness(s_state.aod_active ? 28 : s_base_brightness);
++        }
++        s_el_prev_on = watch::ui::el_backlight_active();
++
++        // Adaptive CPU clock & AOD transition.
++        busy =
++            s_chrono.running || s_timer.running || s_timer.finished ||
++            s_state.alarm_ringing || s_state.segment_test_active ||
++            (s_wifi_sync != WifiSyncState::Off) || watch::hw::portal_is_active() ||
++            s_el_prev_on || (now - s_last_activity_ms < 4000U);
++        watch::hw::set_cpu_mhz(busy ? 240 : 80);
++
++        const bool prevent_aod =
++            s_chrono.running || s_timer.running || s_timer.finished ||
++            s_state.alarm_ringing || s_state.segment_test_active ||
++            watch::hw::portal_is_active() || s_el_prev_on ||
++            (watch::ui::current_mode() == watch::ui::FaceMode::System);
++        if (!s_state.aod_active && !prevent_aod && s_config.aod_timeout_s > 0U &&
++            (now - s_last_activity_ms >=
++             static_cast<uint32_t>(s_config.aod_timeout_s) * 1000UL)) {
++            s_state.aod_active = true;
++            M5.Display.setBrightness(28);
++            watch::hw::set_cpu_mhz(80);
++            sync_runtime_models_into_state();
++            watch::ui::set_state(s_state);
+         }
+-    } else if (s_state.time_valid && s_state.minute != 0U) {
+-        s_last_chime_hour = -1;
+-    }
+-
+-    // EL backlight timeout controlled dynamically by NVS setting.
+-    const uint32_t el_timeout_ms =
+-        static_cast<uint32_t>(s_config.el_backlight_s) * 1000UL;
+-    const bool el_now = watch::ui::el_backlight_active();
+-    if (el_now && !s_el_prev_on) {
+-        s_el_started_ms = now;
+-        M5.Display.setBrightness(255);
+-    } else if (el_now && (now - s_el_started_ms >= el_timeout_ms)) {
+-        watch::ui::set_el_backlight(false);
+-        M5.Display.setBrightness(s_state.aod_active ? 28 : s_base_brightness);
+-    } else if (!el_now && s_el_prev_on) {
+-        M5.Display.setBrightness(s_state.aod_active ? 28 : s_base_brightness);
+-    }
+-    s_el_prev_on = watch::ui::el_backlight_active();
+-
+-    // Adaptive CPU clock & AOD transition.
+-    const bool busy =
+-        s_chrono.running || s_timer.running || s_timer.finished ||
+-        s_state.alarm_ringing || s_state.segment_test_active ||
+-        (s_wifi_sync != WifiSyncState::Off) || watch::hw::portal_is_active() ||
+-        s_el_prev_on || (now - s_last_activity_ms < 4000U);
+-    watch::hw::set_cpu_mhz(busy ? 240 : 80);
+-
+-    const bool prevent_aod =
+-        s_chrono.running || s_timer.running || s_timer.finished ||
+-        s_state.alarm_ringing || s_state.segment_test_active ||
+-        watch::hw::portal_is_active() || s_el_prev_on ||
+-        (watch::ui::current_mode() == watch::ui::FaceMode::System);
+-    if (!s_state.aod_active && !prevent_aod && s_config.aod_timeout_s > 0U &&
+-        (now - s_last_activity_ms >=
+-         static_cast<uint32_t>(s_config.aod_timeout_s) * 1000UL)) {
+-        s_state.aod_active = true;
+-        M5.Display.setBrightness(28);
+-        watch::hw::set_cpu_mhz(80);
+-        sync_runtime_models_into_state();
+-        watch::ui::set_state(s_state);
+-    }
+ 
+-    const uint32_t refresh_ms =
+-        s_state.aod_active
+-            ? kAodUiRefreshMs
+-            : ((s_chrono.running && watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch) ||
+-                       (s_timer.running && watch::ui::current_mode() == watch::ui::FaceMode::Timer)
+-                   ? kFastUiRefreshMs
+-                   : kUiRefreshMs);
+-    if (now - s_last_ui_ms >= refresh_ms) {
+-        s_last_ui_ms = now;
+-        sync_runtime_models_into_state();
+-        watch::ui::set_state(s_state);
++        const uint32_t refresh_ms =
++            s_state.aod_active
++                ? kAodUiRefreshMs
++                : ((s_chrono.running && watch::ui::current_mode() == watch::ui::FaceMode::Stopwatch) ||
++                           (s_timer.running && watch::ui::current_mode() == watch::ui::FaceMode::Timer)
++                       ? kFastUiRefreshMs
++                       : kUiRefreshMs);
++        if (now - s_last_ui_ms >= refresh_ms) {
++            s_last_ui_ms = now;
++            sync_runtime_models_into_state();
++            watch::ui::set_state(s_state);
++        }
++    } else if (!busy) {
++        watch::hw::set_cpu_mhz(now - s_last_activity_ms < 4000U ? 240 : 80);
+     }
+ #if STOPWATCH_BENCH
+     const int64_t lvgl_t0 = esp_timer_get_time();
+ #endif
++    const uint32_t t_lv0 = millis();
+     const uint32_t lv_next_ms = lv_timer_handler();
++    const uint32_t lv_dt = millis() - t_lv0;
++    if (record_prof && lv_dt > s_max_lvgl_ms) s_max_lvgl_ms = lv_dt;
+ #if STOPWATCH_BENCH
+     watch::bench::record_lvgl(static_cast<uint32_t>(esp_timer_get_time() - lvgl_t0));
+     watch::bench::record_loop(static_cast<uint32_t>(esp_timer_get_time() - loop_t0));
+@@ -1028,7 +1226,7 @@ void loop() {
+     if (now - s_last_diagnostic_ms >= kDiagnosticIntervalMs) {
+         s_last_diagnostic_ms = now;
+         Serial.printf(
+-            "[casio] up=%lu dram=%uK psram=%uK hwm=%u cpu=%u bat=%u%%(%umV%s) vbus=%umV steps=%lu wifi=%s aod=%s\n",
++            "[casio] up=%lu dram=%uK psram=%uK hwm=%u cpu=%u bat=%u%%(%umV%s) vbus=%umV t=%lu/%lu/%lu/%lu/%lu/%lu\n",
+             static_cast<unsigned long>(now),
+             static_cast<unsigned>(s_state.free_dram_kb),
+             static_cast<unsigned>(s_state.free_psram_kb),
+@@ -1038,9 +1236,12 @@ void loop() {
+             static_cast<unsigned>(s_state.battery_mv),
+             s_state.battery_charging ? "+" : "",
+             static_cast<unsigned>(s_state.vbus_mv),
+-            static_cast<unsigned long>(s_state.step_count),
+-            s_state.wifi_connected ? "on" : "sleep",
+-            s_state.aod_active ? "on" : "off");
++            static_cast<unsigned long>(s_max_disp_ms),
++            static_cast<unsigned long>(s_max_imu_ms),
++            static_cast<unsigned long>(s_max_tick_ms),
++            static_cast<unsigned long>(s_max_ser_ms),
++            static_cast<unsigned long>(s_max_pwr_ms),
++            static_cast<unsigned long>(s_max_lvgl_ms));
+     }
+     uint32_t loop_delay_ms = 1U;
+     if (!busy && !s_chrono.running && !s_timer.running) {

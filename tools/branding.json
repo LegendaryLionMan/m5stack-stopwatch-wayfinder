@@ -18,12 +18,12 @@
       "tone": "mint"
     },
     {
-      "label": "v2.0.0 · MIT",
+      "label": "v2.1.0 · MIT",
       "tone": "gold"
     }
   ],
-  "version": "2.0.0",
-  "dial_image": "qa_screenshots/02_nav_hazard.png",
+  "version": "2.1.0",
+  "dial_image": "qa_screenshots/sim_03_map_hazard.png",
   "dial": {
     "heading": "WAYFINDER",
     "time": "14:53",

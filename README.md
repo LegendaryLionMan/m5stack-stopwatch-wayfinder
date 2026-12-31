@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v2.0.0-f0c53c?style=for-the-badge" alt="Release v2.0.0">
+  <img src="https://img.shields.io/badge/release-v2.1.0-f0c53c?style=for-the-badge" alt="Release v2.1.0">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8?style=for-the-badge" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/hardware-M5Stack%20StopWatch%20(ESP32--S3)-0f1b2e?style=for-the-badge" alt="M5Stack StopWatch ESP32-S3">
   <img src="https://img.shields.io/badge/UI-LVGL%209.6%20%2B%20M5GFX-137f8e?style=for-the-badge" alt="LVGL 9.6 and M5GFX">
@@ -29,10 +29,18 @@
 
 ## Visual Preview
 
-| Navigating (`468×468`) | Speed Camera Alert (`468×468`) | Off Route (`468×468`) |
-| :---: | :---: | :---: |
-| <img src="qa_screenshots/01_nav_nominal.png" width="210" alt="Nominal navigating screen showing light-mode map, royal-blue route with white corner chevrons, white puck, clock pill, and dark bottom turn card"> | <img src="qa_screenshots/02_nav_hazard.png" width="210" alt="Navigating screen with active red-ringed 50 speed-limit badge and amber 250 m distance pill"> | <img src="qa_screenshots/03_nav_offroute.png" width="210" alt="Navigating screen showing orange OFF ROUTE alert in the bottom turn card footer"> |
-| **NAVIGATING**: Light-mode map, royal-blue route + white corner chevrons, puck &amp; turn card. | **SPEED CAMERA**: Floating red-ringed `50` sign + amber distance pill. | **OFF ROUTE**: Orange warning footer when deviating off route. |
+| 1. Map View (`468×468`) | 2. Green Glance (`468×468`) | 3. Compass HSI (`468×468`) | 4. Ride Cockpit (`468×468`) |
+| :---: | :---: | :---: | :---: |
+| <img src="qa_screenshots/sim_01_map.png" width="185" alt="Wayfinder Map View showing crisp light-mode streets, bold royal-blue route with white corner chevrons, white navigation puck, top clock pill, and dark bottom turn card"> | <img src="qa_screenshots/sim_04_glance.png" width="185" alt="Wayfinder Green Glance Mode with pure black AMOLED background, teal turn banner, docked Then lookahead pill, ETA with local arrival clock, and giant 58px speedometer"> | <img src="qa_screenshots/sim_05_compass.png" width="185" alt="Wayfinder Compass HSI Mode with 72-tick rotating aviation dial, red North pointer, glowing target beacon, sky-blue dart, distance to turn, and heading readout"> | <img src="qa_screenshots/sim_06_ride.png" width="185" alt="Wayfinder Ride Cockpit with curved radial BMI270 lean-angle arc, amber peak dots, trip timer, three tactile pill toggles, and battery USB BLE status"> |
+| **MAP**: Instant `0.7x–2.1x` zoom, blue route + chevrons, turn card. | **GLANCE**: Teal turn + **`Then`**, ETA, **giant speed** (1 m readable). | **COMPASS**: 72-tick rotating HSI rose + target beacon + heading. | **RIDE**: Curved lean-angle arc + trip + `DAY` / `SND` / `ZERO` toggles. |
+
+<p align="center">
+  <img src="qa_screenshots/sim_03_map_hazard.png" width="185" alt="Wayfinder Map View with active European red-ringed 50 speed-limit sign and amber 250 m distance pill">
+  &nbsp;&nbsp;&nbsp;
+  <img src="qa_screenshots/sim_07_standby.png" width="185" alt="Wayfinder dark Standby screen replacing the Casio clock, showing local time, BLE link pill, and battery USB status">
+  <br>
+  <strong>Speed-Camera Alert</strong> (left) · <strong>Dark Wayfinder Standby</strong> (right — no Casio clock)
+</p>
 
 <p align="center">
   <img src="qa_screenshots/04_quick_reference.png" width="520" alt="Wayfinder Owner Quick Reference Card showing dark hero, light/dark toggle, annotated SVG dial, controls, and 3-state gallery">

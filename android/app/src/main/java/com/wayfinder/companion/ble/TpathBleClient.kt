@@ -137,6 +137,28 @@ class TpathBleClient(
     val outboxSize: Int
         get() = synchronized(outbox) { outbox.size }
 
+    /**
+     * Drop queued basemap frames so a new route or zoom level appears on the
+     * watch immediately without waiting behind stale JPEG chunks.
+     */
+    fun dropPendingBasemap() {
+        synchronized(outbox) {
+            val it = outbox.iterator()
+            while (it.hasNext()) {
+                val wire = it.next()
+                if (wire.size >= 3) {
+                    val type = wire[2].toInt() and 0xFF
+                    if (type == Tpath.MSG_BASEMAP_BEGIN ||
+                        type == Tpath.MSG_BASEMAP_CHUNK ||
+                        type == Tpath.MSG_BASEMAP_END
+                    ) {
+                        it.remove()
+                    }
+                }
+            }
+        }
+    }
+
     @Volatile
     var state: LinkState = LinkState.IDLE
         private set

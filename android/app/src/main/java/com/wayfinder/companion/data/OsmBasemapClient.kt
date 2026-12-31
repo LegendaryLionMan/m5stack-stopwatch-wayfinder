@@ -27,10 +27,10 @@ class OsmBasemapClient {
 
     companion object {
         private const val TAG = "OsmBasemapClient"
-        const val MAP_SIZE_PX = 936
-        private const val JPEG_QUALITY = 78
+        const val MAP_SIZE_PX = 468
+        private const val JPEG_QUALITY = 68
         private const val MAX_CACHED_TILES = 64
-        private const val TILE_TIMEOUT_MS = 6_000
+        private const val TILE_TIMEOUT_MS = 3_500
         private const val USER_AGENT =
             "M5StackWayfinderCompanion/1.0 (+https://github.com/LegendaryLionMan/m5stack-stopwatch-wayfinder)"
     }

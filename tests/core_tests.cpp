@@ -803,6 +803,25 @@ void test_nav_model_lookahead_and_bearings()
           "bearing_to_next_step_deg is valid");
     check(model.bearing_to_destination_deg() >= 0.0 && model.bearing_to_destination_deg() < 360.0,
           "bearing_to_destination_deg is valid");
+
+    // ETA prefers route_meta_.total_duration_s proportionally even at low GPS speed.
+    fix.speed_cms = 100;  // 1 m/s (e.g. walking / jitter)
+    model.on_frame(tpath::make_fix(fix));
+    check_near(model.eta_s(), 180.0, 2.0,
+               "eta_s preserves route total_duration_s at low speed");
+
+    // Falls back to rem / speed when total_duration_s == 0.
+    tpath::Frame meta_nodur = tpath::make_route_meta(
+        3, static_cast<uint16_t>(poly.size()), 3, 2000, 0, 0,
+        384900000, -1202000000, 432600000, -1202000000, 15,
+        TPATH_ROUTE_FLAG_GEOMETRY_ONLY | TPATH_ROUTE_FLAG_NO_BASEMAP);
+    model.on_frame(meta_nodur);
+    model.on_frame(tpath::make_polyline_chunk(0, 1, poly.data(), poly.size()));
+    model.take_route_ready_event();
+    fix.speed_cms = 1000;  // 10 m/s
+    model.on_frame(tpath::make_fix(fix));
+    check_near(model.eta_s(), model.route_length_m() / 10.0, 2.0,
+               "eta_s falls back to remaining / speed when duration is 0");
 }
 
 }  // namespace

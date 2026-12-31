@@ -78,7 +78,7 @@ object NavNotificationParser {
     private val SEPARATOR_RE = Regex("""\s*[·•|]\s*""")
 
     private val THEN_RE = Regex(
-        """(?i)\b(?:then|danach|puis|luego|poi|depois|daarna)\s+(.+)$""",
+        """(?i)(?:\b(?:then|em\s+seguida|a\s+seguir|depois|danach|puis|luego|poi|daarna)\b)\s+(.+)$""",
     )
 
     fun parse(

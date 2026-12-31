@@ -33,6 +33,7 @@ struct AppContext {
   uint8_t battery_pct = 0;
   bool battery_valid = false;
   float lean_deg = 0.0f;
+  float gyro_yaw_dps = 0.0f;
   bool imu_available = false;
   bool coredump_present = false;
   uint16_t free_dram_kb = 0;

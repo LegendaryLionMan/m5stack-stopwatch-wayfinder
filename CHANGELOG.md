@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [v2.1.0] - 2026-12-31
+
+### Added
+- **Zero-Duplication 4-Mode Production UI (`nav_face.*`):** Redesigned every screen for 1 m motorcycle legibility: **Map View** (instant `468×468` PSRAM viewport zoom `0.7x–2.1x`), **Green Glance** (pure `#000000` AMOLED, teal banner, docked `Then` lookahead pill, exact local arrival time, giant 58px anti-aliased speedometer), **Compass HSI** (`404×404` rotating 72-tick aviation rose, red `N` pointer, glowing target beacon, seamless sky-blue dart), and **Ride Cockpit** (`340×184` curved radial `BMI270` lean-angle arc with amber peak dots, trip timer, 3 tactile pill toggles, battery/BLE status).
+- **Real LVGL 9.6 Headless Simulator & Hardware Stress Suite:** Added `tools/lvgl_sim.cpp`, `tools/sim_all_screens.py`, `tools/sim_shims/`, and `tools/stress_compass_hw.ps1` (renders all 7 `468×468` round RGBA PNGs directly from `nav_face.cpp` against real LVGL 9.6 + `esp32/lv_conf.h`).
+- **Auto Phone Timezone & Clock Sync:** Android `HELLO` now carries `|TZ<offsetMin>` and `FIX.unix_time` auto-syncs the watch clock when unset or off by `> 60 s`.
+
+### Fixed
+- **~100× Faster Compass & Lean Rendering (Fixed Compass Lockup):** Pre-baked static compass dial and lean arc backgrounds into PSRAM once at boot, replaced `double hypot()` with hardware `float` + squared-distance early-outs, and throttled redraws to `80 ms` (`19.5 ms` compass / `6.6 ms` lean on ESP32-S3, down from ~1.5–2.5 s).
+- **Eliminated Main-Loop Contention:** Skipped hidden Casio UI redraws and duplicate `M5.Imu.update()` polling while Wayfinder is active, cached `M5.Display.setBrightness()`, locked CPU at `240 MHz` during navigation, and added per-phase loop profiling (`t=disp/imu/tick/ser/pwr/lvgl`).
+- **Stationary-Phone Compass Snap-Back & Upright Gimbal Lock:** Watch `BMI270` gyro heading now holds position when the phone sits stationary (only blends when phone rotates `>= 3°` or speed `>= 7.2 km/h`). Android `LocationProvider` now remaps axes via `remapCoordinateSystem()` when mounted upright (`|cos tilt| < 0.55`).
+- **Lean Desk Wrap, ETA, Missing Glyphs & Fast Maps:** Bounded `lean_deg` to avoid `±178°` wrap when face-down; preferred route `total_duration_s` proportionally in `core/nav_model.cpp`; replaced unsupported `·` (`U+00B7`) glyphs with ASCII separators; forwarded `EXTRA_TEXT_LINES` and Portuguese `em seguida` / `a seguir` `"Then"` cues; shrunk OSM basemaps to `468×468` (`Q=68`, `~1.5 s` BLE) and added `dropPendingBasemap()` for instant route switching.
+
 ## [v2.0.0] - 2026-12-24
 
 ### Added
